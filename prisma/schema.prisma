@@ -1,0 +1,47 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Customer {
+  id        String   @id @default(uuid())
+  name      String
+  contact   String?
+  phone     String?
+  email     String?
+  address   String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  shipments Shipment[]
+}
+
+model Shipment {
+  id            String   @id @default(uuid())
+  blNumber      String   @unique @map("bl_number")
+  shipName      String   @map("ship_name")
+  shipOwner     String?  @map("ship_owner")
+  customerId    String   @map("customer_id")
+  entryDate     DateTime @default(now()) @map("entry_date")
+  shipDate      DateTime? @map("ship_date")
+  destination   String?
+  productName   String?  @map("product_name")
+  issueType     String?  @map("issue_type")
+  loadType      String?  @map("load_type")
+  operator      String?
+  docStatus     String   @default("pending") @map("doc_status")
+  paymentStatus String   @default("unpaid") @map("payment_status")
+  collectStatus String   @default("uncollected") @map("collect_status")
+  containerTypes String[] @map("container_types")
+  remark        String?
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+  
+  customer Customer @relation(fields: [customerId], references: [id])
+  
+  @@map("shipments")
+}
