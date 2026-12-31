@@ -1,39 +1,46 @@
 'use client'
 
+import { useState, useEffect } from 'react'
 import Link from 'next/link'
 import { ArrowLeft, Users, Plus, Search, Phone, Mail, MapPin } from 'lucide-react'
 
-const MOCK_CUSTOMERS = [
-  {
-    id: '1',
-    name: '深圳贸易公司',
-    contact: '张经理',
-    phone: '138-0000-0001',
-    email: 'zhang@sztrade.com',
-    address: '深圳市南山区科技园',
-    shipmentCount: 12,
-  },
-  {
-    id: '2',
-    name: '广州进出口',
-    contact: '李总',
-    phone: '139-0000-0002',
-    email: 'li@gzhk.com',
-    address: '广州市天河区珠江新城',
-    shipmentCount: 8,
-  },
-  {
-    id: '3',
-    name: '宁波物流',
-    contact: '王经理',
-    phone: '137-0000-0003',
-    email: 'wang@nblogistics.com',
-    address: '宁波市鄞州区',
-    shipmentCount: 5,
-  },
-]
+interface Customer {
+  id: string
+  name: string
+  contact: string | null
+  phone: string | null
+  email: string | null
+  address: string | null
+}
 
 export default function CustomersPage() {
+  const [customers, setCustomers] = useState<Customer[]>([])
+  const [isLoading, setIsLoading] = useState(true)
+  const [searchTerm, setSearchTerm] = useState('')
+
+  useEffect(() => {
+    fetchCustomers()
+  }, [])
+
+  const fetchCustomers = async () => {
+    try {
+      const response = await fetch('/api/customers')
+      if (response.ok) {
+        const data = await response.json()
+        setCustomers(data)
+      }
+    } catch (error) {
+      console.error('Failed to fetch customers:', error)
+    } finally {
+      setIsLoading(false)
+    }
+  }
+
+  const filteredCustomers = customers.filter(customer =>
+    customer.name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+    customer.contact?.toLowerCase().includes(searchTerm.toLowerCase())
+  )
+
   return (
     <div className="min-h-screen bg-gray-50">
       {/* Header */}
@@ -62,42 +69,60 @@ export default function CustomersPage() {
             <input
               type="text"
               placeholder="搜索客户名称..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
               className="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500"
             />
           </div>
         </div>
 
-        {/* Customer Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-          {MOCK_CUSTOMERS.map((customer) => (
-            <div key={customer.id} className="card p-6 hover:shadow-md transition-shadow">
-              <div className="flex items-start justify-between mb-4">
-                <div>
-                  <h3 className="text-lg font-semibold text-gray-900">{customer.name}</h3>
-                  <p className="text-sm text-gray-500 mt-1">联系人: {customer.contact}</p>
-                </div>
-                <span className="bg-primary-100 text-primary-800 text-xs font-medium px-2.5 py-0.5 rounded-full">
-                  {customer.shipmentCount} 单
-                </span>
+        {/* Loading */}
+        {isLoading ? (
+          <div className="text-center py-8 text-gray-500">加载中...</div>
+        ) : (
+          /* Customer Cards */
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            {filteredCustomers.length === 0 ? (
+              <div className="col-span-full text-center py-8 text-gray-500">
+                暂无客户数据
               </div>
+            ) : (
+              filteredCustomers.map((customer) => (
+                <div key={customer.id} className="card p-6 hover:shadow-md transition-shadow">
+                  <div className="flex items-start justify-between mb-4">
+                    <div>
+                      <h3 className="text-lg font-semibold text-gray-900">{customer.name}</h3>
+                      <p className="text-sm text-gray-500 mt-1">
+                        联系人: {customer.contact || '未设置'}
+                      </p>
+                    </div>
+                  </div>
 
-              <div className="space-y-2 text-sm text-gray-600">
-                <div className="flex items-center gap-2">
-                  <Phone className="w-4 h-4 text-gray-400" />
-                  {customer.phone}
+                  <div className="space-y-2 text-sm text-gray-600">
+                    {customer.phone && (
+                      <div className="flex items-center gap-2">
+                        <Phone className="w-4 h-4 text-gray-400" />
+                        {customer.phone}
+                      </div>
+                    )}
+                    {customer.email && (
+                      <div className="flex items-center gap-2">
+                        <Mail className="w-4 h-4 text-gray-400" />
+                        {customer.email}
+                      </div>
+                    )}
+                    {customer.address && (
+                      <div className="flex items-center gap-2">
+                        <MapPin className="w-4 h-4 text-gray-400" />
+                        {customer.address}
+                      </div>
+                    )}
+                  </div>
                 </div>
-                <div className="flex items-center gap-2">
-                  <Mail className="w-4 h-4 text-gray-400" />
-                  {customer.email}
-                </div>
-                <div className="flex items-center gap-2">
-                  <MapPin className="w-4 h-4 text-gray-400" />
-                  {customer.address}
-                </div>
-              </div>
-            </div>
-          ))}
-        </div>
+              ))
+            )}
+          </div>
+        )}
       </main>
     </div>
   )

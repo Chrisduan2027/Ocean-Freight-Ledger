@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { ArrowLeft, Ship } from 'lucide-react'
@@ -15,10 +15,35 @@ const COLLECT_STATUS = ['uncollected', 'partial', 'collected']
 const ISSUE_TYPES = ['正本提单', '电放', '海运单', '异地放单']
 const LOAD_TYPES = ['FCL', 'LCL', '散货']
 
+interface Customer {
+  id: string
+  name: string
+}
+
 export default function NewShipment() {
   const router = useRouter()
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [selectedContainers, setSelectedContainers] = useState<string[]>([])
+  const [customers, setCustomers] = useState<Customer[]>([])
+  const [isLoadingCustomers, setIsLoadingCustomers] = useState(true)
+
+  useEffect(() => {
+    fetchCustomers()
+  }, [])
+
+  const fetchCustomers = async () => {
+    try {
+      const response = await fetch('/api/customers')
+      if (response.ok) {
+        const data = await response.json()
+        setCustomers(data)
+      }
+    } catch (error) {
+      console.error('Failed to fetch customers:', error)
+    } finally {
+      setIsLoadingCustomers(false)
+    }
+  }
 
   const toggleContainer = (type: string) => {
     setSelectedContainers(prev =>
@@ -32,10 +57,44 @@ export default function NewShipment() {
     e.preventDefault()
     setIsSubmitting(true)
     
-    // TODO: Implement actual submission
-    await new Promise(resolve => setTimeout(resolve, 1000))
-    
-    router.push('/shipments')
+    const formData = new FormData(e.currentTarget)
+    const data = {
+      bl_number: formData.get('blNumber'),
+      ship_name: formData.get('shipName'),
+      ship_owner: formData.get('shipOwner') || null,
+      customer_id: formData.get('customerId'),
+      entry_date: formData.get('entryDate'),
+      ship_date: formData.get('shipDate') || null,
+      destination: formData.get('destination') || null,
+      product_name: formData.get('productName') || null,
+      issue_type: formData.get('issueType') || null,
+      load_type: formData.get('loadType') || null,
+      operator: formData.get('operator') || null,
+      doc_status: formData.get('docStatus'),
+      payment_status: formData.get('paymentStatus'),
+      collect_status: formData.get('collectStatus'),
+      container_types: selectedContainers,
+      remark: formData.get('remark') || null,
+    }
+
+    try {
+      const response = await fetch('/api/shipments', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
+      })
+
+      if (response.ok) {
+        router.push('/shipments')
+      } else {
+        const error = await response.json()
+        alert('保存失败: ' + error.error)
+      }
+    } catch (error) {
+      alert('保存失败')
+    } finally {
+      setIsSubmitting(false)
+    }
   }
 
   return (
@@ -101,11 +160,11 @@ export default function NewShipment() {
               <label className="block text-sm font-medium text-gray-700 mb-2">
                 客户 <span className="text-red-500">*</span>
               </label>
-              <select name="customerId" required className="input-field">
-                <option value="">请选择客户</option>
-                <option value="1">客户 A</option>
-                <option value="2">客户 B</option>
-                <option value="3">客户 C</option>
+              <select name="customerId" required className="input-field" disabled={isLoadingCustomers}>
+                <option value="">{isLoadingCustomers ? '加载中...' : '请选择客户'}</option>
+                {customers.map(customer => (
+                  <option key={customer.id} value={customer.id}>{customer.name}</option>
+                ))}
               </select>
             </div>
 

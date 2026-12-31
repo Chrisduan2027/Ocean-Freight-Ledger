@@ -1,48 +1,21 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import Link from 'next/link'
 import { ArrowLeft, Ship, Plus, Search, Filter } from 'lucide-react'
 
-// Mock data for demo
-const MOCK_SHIPMENTS = [
-  {
-    id: '1',
-    blNumber: 'OOLU1234567890',
-    shipName: 'EVER GLORY',
-    customerName: '深圳贸易公司',
-    entryDate: '2024-12-28',
-    destination: '洛杉矶',
-    docStatus: 'completed',
-    paymentStatus: 'paid',
-    collectStatus: 'collected',
-    containerTypes: ['40HQ', '40HQ'],
-  },
-  {
-    id: '2',
-    blNumber: 'COSU9876543210',
-    shipName: 'COSCO SHANGHAI',
-    customerName: '广州进出口',
-    entryDate: '2024-12-25',
-    destination: '鹿特丹',
-    docStatus: 'processing',
-    paymentStatus: 'partial',
-    collectStatus: 'partial',
-    containerTypes: ['20GP', '20GP', '20GP'],
-  },
-  {
-    id: '3',
-    blNumber: 'MAEU5555666677',
-    shipName: 'MAERSK HORSBURGH',
-    customerName: '宁波物流',
-    entryDate: '2024-12-20',
-    destination: '新加坡',
-    docStatus: 'pending',
-    paymentStatus: 'unpaid',
-    collectStatus: 'uncollected',
-    containerTypes: ['40GP'],
-  },
-]
+interface Shipment {
+  id: string
+  bl_number: string
+  ship_name: string
+  customer: { name: string }
+  entry_date: string
+  destination: string
+  doc_status: string
+  payment_status: string
+  collect_status: string
+  container_types: string[]
+}
 
 const STATUS_CONFIG = {
   doc: {
@@ -64,12 +37,32 @@ const STATUS_CONFIG = {
 }
 
 export default function ShipmentsList() {
+  const [shipments, setShipments] = useState<Shipment[]>([])
+  const [isLoading, setIsLoading] = useState(true)
   const [searchTerm, setSearchTerm] = useState('')
 
-  const filteredShipments = MOCK_SHIPMENTS.filter(shipment =>
-    shipment.blNumber.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    shipment.shipName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    shipment.customerName.toLowerCase().includes(searchTerm.toLowerCase())
+  useEffect(() => {
+    fetchShipments()
+  }, [])
+
+  const fetchShipments = async () => {
+    try {
+      const response = await fetch('/api/shipments')
+      if (response.ok) {
+        const data = await response.json()
+        setShipments(data)
+      }
+    } catch (error) {
+      console.error('Failed to fetch shipments:', error)
+    } finally {
+      setIsLoading(false)
+    }
+  }
+
+  const filteredShipments = shipments.filter(shipment =>
+    shipment.bl_number?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+    shipment.ship_name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+    shipment.customer?.name?.toLowerCase().includes(searchTerm.toLowerCase())
   )
 
   return (
@@ -113,84 +106,96 @@ export default function ShipmentsList() {
 
         {/* Table */}
         <div className="card overflow-hidden">
-          <table className="w-full">
-            <thead className="bg-gray-50 border-b border-gray-200">
-              <tr>
-                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  提单号
-                </th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  船名
-                </th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  客户
-                </th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  录入日期
-                </th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  目的港
-                </th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  柜型
-                </th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  单据
-                </th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  支付
-                </th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  收款
-                </th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-200">
-              {filteredShipments.map((shipment) => (
-                <tr key={shipment.id} className="hover:bg-gray-50">
-                  <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-primary-600">
-                    {shipment.blNumber}
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900">
-                    {shipment.shipName}
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900">
-                    {shipment.customerName}
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
-                    {shipment.entryDate}
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900">
-                    {shipment.destination}
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
-                    {shipment.containerTypes.join(', ')}
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap">
-                    <span className={`inline-flex px-2 py-1 text-xs font-semibold rounded-full ${
-                      STATUS_CONFIG.doc[shipment.docStatus as keyof typeof STATUS_CONFIG.doc]?.class
-                    }`}>
-                      {STATUS_CONFIG.doc[shipment.docStatus as keyof typeof STATUS_CONFIG.doc]?.label}
-                    </span>
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap">
-                    <span className={`inline-flex px-2 py-1 text-xs font-semibold rounded-full ${
-                      STATUS_CONFIG.payment[shipment.paymentStatus as keyof typeof STATUS_CONFIG.payment]?.class
-                    }`}>
-                      {STATUS_CONFIG.payment[shipment.paymentStatus as keyof typeof STATUS_CONFIG.payment]?.label}
-                    </span>
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap">
-                    <span className={`inline-flex px-2 py-1 text-xs font-semibold rounded-full ${
-                      STATUS_CONFIG.collect[shipment.collectStatus as keyof typeof STATUS_CONFIG.collect]?.class
-                    }`}>
-                      {STATUS_CONFIG.collect[shipment.collectStatus as keyof typeof STATUS_CONFIG.collect]?.label}
-                    </span>
-                  </td>
+          {isLoading ? (
+            <div className="p-8 text-center text-gray-500">加载中...</div>
+          ) : (
+            <table className="w-full">
+              <thead className="bg-gray-50 border-b border-gray-200">
+                <tr>
+                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                    提单号
+                  </th>
+                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                    船名
+                  </th>
+                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                    客户
+                  </th>
+                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                    录入日期
+                  </th>
+                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                    目的港
+                  </th>
+                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                    柜型
+                  </th>
+                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                    单据
+                  </th>
+                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                    支付
+                  </th>
+                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                    收款
+                  </th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-gray-200">
+                {filteredShipments.length === 0 ? (
+                  <tr>
+                    <td colSpan={9} className="px-6 py-8 text-center text-gray-500">
+                      暂无数据
+                    </td>
+                  </tr>
+                ) : (
+                  filteredShipments.map((shipment) => (
+                    <tr key={shipment.id} className="hover:bg-gray-50">
+                      <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-primary-600">
+                        {shipment.bl_number}
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900">
+                        {shipment.ship_name}
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900">
+                        {shipment.customer?.name}
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
+                        {shipment.entry_date}
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900">
+                        {shipment.destination}
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
+                        {shipment.container_types?.join(', ')}
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap">
+                        <span className={`inline-flex px-2 py-1 text-xs font-semibold rounded-full ${
+                          STATUS_CONFIG.doc[shipment.doc_status as keyof typeof STATUS_CONFIG.doc]?.class
+                        }`}>
+                          {STATUS_CONFIG.doc[shipment.doc_status as keyof typeof STATUS_CONFIG.doc]?.label}
+                        </span>
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap">
+                        <span className={`inline-flex px-2 py-1 text-xs font-semibold rounded-full ${
+                          STATUS_CONFIG.payment[shipment.payment_status as keyof typeof STATUS_CONFIG.payment]?.class
+                        }`}>
+                          {STATUS_CONFIG.payment[shipment.payment_status as keyof typeof STATUS_CONFIG.payment]?.label}
+                        </span>
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap">
+                        <span className={`inline-flex px-2 py-1 text-xs font-semibold rounded-full ${
+                          STATUS_CONFIG.collect[shipment.collect_status as keyof typeof STATUS_CONFIG.collect]?.class
+                        }`}>
+                          {STATUS_CONFIG.collect[shipment.collect_status as keyof typeof STATUS_CONFIG.collect]?.label}
+                        </span>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          )}
         </div>
       </main>
     </div>
