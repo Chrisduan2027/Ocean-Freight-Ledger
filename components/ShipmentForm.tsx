@@ -132,6 +132,74 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
     return buildLegacyFeeGroups(details, initial.rmb_fee, initial.usd_fee)
   })
 
+  const draftKey = useMemo(() => (user?.username ? `shipment_draft_${isEdit ? initial?.id : 'new'}_${user.username}` : null), [user?.username, isEdit, initial?.id])
+  const [draftRestoredAt, setDraftRestoredAt] = useState<string | null>(null)
+  const [draftReady, setDraftReady] = useState(false)
+  const [pendingEditDraft, setPendingEditDraft] = useState<{ savedAt: string; data: { form: typeof form; qtyMap: Record<string, number>; feeGroups: ContainerFeeGroup[] } } | null>(null)
+
+  // 加载本机草稿（仅当前登录用户自己的 key）
+  useEffect(() => {
+    if (!user?.username || !draftKey || draftReady) return
+    try {
+      const raw = localStorage.getItem(draftKey)
+      if (raw) {
+        const parsed = JSON.parse(raw)
+        if (parsed && parsed.data && parsed.data.form && parsed.data.qtyMap) {
+          const timeStr = parsed.savedAt ? new Date(parsed.savedAt).toLocaleString('zh-CN') : ''
+          if (!isEdit) {
+            setForm(prev => ({ ...prev, ...parsed.data.form }))
+            setQtyMap(parsed.data.qtyMap)
+            if (Array.isArray(parsed.data.feeGroups)) setFeeGroups(parsed.data.feeGroups)
+            setDraftRestoredAt(timeStr || '刚刚')
+          } else {
+            setPendingEditDraft({ savedAt: timeStr || '', data: parsed.data })
+          }
+        }
+      }
+    } catch {
+      // ignore broken draft
+    }
+    setDraftReady(true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.username, draftKey, draftReady, isEdit])
+
+  // 自动保存草稿到 localStorage（按用户隔离）
+  useEffect(() => {
+    if (!draftKey || !draftReady || savedRef.current || authLoading) return
+    try {
+      const payload = JSON.stringify({
+        savedAt: new Date().toISOString(),
+        data: { form, qtyMap, feeGroups: role === 'sales' ? feeGroups : [] },
+      })
+      localStorage.setItem(draftKey, payload)
+    } catch {
+      // storage full or disabled -> ignore silently
+    }
+  }, [form, qtyMap, feeGroups, draftKey, draftReady, authLoading, role])
+
+  const clearDraft = () => {
+    if (draftKey) {
+      try { localStorage.removeItem(draftKey) } catch {}
+    }
+  }
+
+  const discardNewDraft = () => {
+    clearDraft()
+    const blankQty: Record<string, number> = {}
+    setQtyMap(blankQty)
+    setFeeGroups([])
+    setForm({
+      bl_number: '', ship_name: '', ship_owner: '', customer_id: '', customer_contact: '',
+      entry_date: todayLocal(), ship_date: '', destination: '', product_name: '',
+      issue_type: ISSUE_TYPES[0], load_type: LOAD_TYPES[0], operator: '',
+      manifest_qty: '', bl_qty: '', customs_declared: false, customs_qty: '1',
+      is_stuffed: false, yard_address: '', is_factory_stuff: false, factory_address: '',
+      doc_status: 'pending', payment_status: 'unpaid', collect_status: 'uncollected',
+      declare_fee_usd: '', remark: '',
+    })
+    setDraftRestoredAt(null)
+  }
+
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
   const [leaveTarget, setLeaveTarget] = useState<string | null>(null)
@@ -368,6 +436,7 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
         return false
       }
       savedRef.current = true
+      clearDraft()
       baselineRef.current = currentSnapshot
       return true
     } catch {
@@ -430,6 +499,43 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
       <form onSubmit={handleSubmit} className="card p-6 sm:p-8" onClick={e => {
         // 顶部导航链接已被 document 捕获拦截；此处阻止表单内非提交跳转
       }}>
+        {draftRestoredAt && !isEdit && (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 bg-blue-50 border border-blue-200 text-blue-800 rounded-lg px-3 py-2 text-sm">
+            <span>已恢复上次未提交的草稿（本机保存于 {draftRestoredAt}）</span>
+            <button type="button" onClick={discardNewDraft} className="text-xs font-medium text-red-600 hover:underline">
+              丢弃草稿，重新填写
+            </button>
+          </div>
+        )}
+        {pendingEditDraft && isEdit && (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 bg-blue-50 border border-blue-200 text-blue-800 rounded-lg px-3 py-2 text-sm">
+            <span>检测到本机有一份未保存的修改草稿（{pendingEditDraft.savedAt}），是否恢复？</span>
+            <div className="flex gap-3 text-xs font-medium">
+              <button
+                type="button"
+                onClick={() => {
+                  setForm(prev => ({ ...prev, ...pendingEditDraft.data.form }))
+                  setQtyMap(pendingEditDraft.data.qtyMap)
+                  if (Array.isArray(pendingEditDraft.data.feeGroups)) setFeeGroups(pendingEditDraft.data.feeGroups)
+                  setPendingEditDraft(null)
+                }}
+                className="text-primary-700 hover:underline"
+              >
+                恢复草稿
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  clearDraft()
+                  setPendingEditDraft(null)
+                }}
+                className="text-red-600 hover:underline"
+              >
+                忽略并删除草稿
+              </button>
+            </div>
+          </div>
+        )}
         {isDirty && (
           <div className="mb-5 text-xs bg-amber-50 text-amber-800 border border-amber-200 rounded-lg px-3 py-2">
             当前有未保存的修改，离开页面前会提醒您保存。
@@ -860,7 +966,7 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
               </div>
               <h3 className="text-lg font-semibold text-gray-900">当前发货单尚未保存</h3>
             </div>
-            <p className="text-sm text-gray-600 mb-6">您有刚录入或修改的内容还未保存，是否先保存此单？</p>
+            <div className="text-sm text-gray-600 mb-6 space-y-2"><p>您有刚录入或修改的内容还未提交保存到系统，是否先保存此单？</p><p className="text-xs text-gray-400">（您的输入已自动保存在本机浏览器草稿中，选择“不保存直接离开”后下次仍可恢复）</p></div>
             <div className="space-y-2.5">
               <button
                 onClick={handleSaveAndLeave}
