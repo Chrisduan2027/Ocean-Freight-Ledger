@@ -1,101 +1,58 @@
 # 海运发货台账 - Ocean Freight Ledger
 
-海运发货台账管理系统，用于管理海运发货信息、客户资料和业务统计。
+海运发货管理系统，线上地址：`https://www.tinshin.tech`。
 
 ## 功能特性
 
-- 📦 **发货单管理** - 录入、查看、编辑海运发货信息
-- 👥 **客户管理** - 维护客户资料和联系方式
-- 📊 **统计报表** - 业务数据可视化分析
-- 🔍 **搜索筛选** - 快速查找发货记录
-- 📱 **响应式设计** - 支持桌面和移动设备
+- 🔐 **用户登录与角色权限**（业务员 / 操作员）
+  - 用户名 + 密码登录（基于 Supabase Auth）
+  - **业务员**：全部字段可见可编辑，含用户管理（新增用户、改角色、重置密码、启用/停用账号）
+  - **操作员**：隐藏 RMB 费用、USD 费用、支付状态、收款状态（前端和后端 API 双重过滤）
+  - 密码规则：至少 8 位，含大小写字母、数字和特殊字符
+- 👥 **客户管理**
+  - 新增、编辑、启用/停用（不做删除，通过状态管理）
+  - 新建发货单页支持「+ 新客户」快速新增客户
+- 📦 **发货单管理**
+  - 新建、编辑；不做前台删除，通过单据状态管理（含“已取消”）
+  - 新建时隐藏支付/收款状态，默认分别为「未支付」「未收款」
+  - 货柜类型 + 数量明细（如 40HQ×2、20GP×1）
+- 📊 **真实数据统计**：首页与统计报表按数据库实时统计（操作员不展示金额数据）
+- 🔒 **服务端统一鉴权**：数据库关闭匿名直连，所有数据读写经 Next.js 服务端 API 校验身份与角色
 
 ## 技术栈
 
-- **前端**: Next.js 14 + React + TypeScript + Tailwind CSS
-- **数据库**: PostgreSQL (Supabase)
-- **ORM**: Prisma
-- **部署**: Vercel
+- Next.js 14 (App Router) + React + TypeScript + Tailwind CSS
+- Supabase (Auth + PostgreSQL)，服务端使用 `@supabase/ssr` + `service_role`
+- 部署：Vercel（绑定 GitHub 自动部署）
 
-## 快速开始
+## 环境变量
 
-### 1. 克隆项目
+见 `.env.local.example`（`.env.local` 已加入 `.gitignore`，不会提交到 GitHub）：
 
-```bash
-git clone https://github.com/Chrisduan2027/Ocean-Freight-Ledger.git
-cd Ocean-Freight-Ledger
+```env
+NEXT_PUBLIC_SUPABASE_URL=...
+NEXT_PUBLIC_SUPABASE_ANON_KEY=...
+SUPABASE_SERVICE_ROLE_KEY=...   # 服务端专用，绝不放到浏览器
 ```
 
-### 2. 安装依赖
+## 数据库升级
+
+在 Supabase → SQL Editor 执行 `supabase/upgrade-20270101.sql`（可重复执行，不删现有数据）。
+
+## 本地运行
 
 ```bash
 npm install
-```
-
-### 3. 配置环境变量
-
-复制 `.env.local.example` 为 `.env.local`，并填入你的 Supabase 配置：
-
-```bash
-cp .env.local.example .env.local
-```
-
-编辑 `.env.local`：
-```env
-NEXT_PUBLIC_SUPABASE_URL=你的Supabase项目URL
-NEXT_PUBLIC_SUPABASE_ANON_KEY=你的Supabase匿名密钥
-DATABASE_URL=你的数据库连接字符串
-```
-
-### 4. 初始化数据库
-
-```bash
-npx prisma generate
-npx prisma migrate dev
-```
-
-### 5. 启动开发服务器
-
-```bash
+# 配置 .env.local（含 SUPABASE_SERVICE_ROLE_KEY）
 npm run dev
 ```
 
-访问 http://localhost:3000
+## 创建初始管理员 / 重置账号
 
-## 部署到 Vercel
+执行 SQL 升级后，在本地配置好 `.env.local`，运行：
 
-1. 推送代码到 GitHub
-2. 在 [Vercel](https://vercel.com) 导入项目
-3. 配置环境变量
-4. 自动部署
+```bash
+node scripts/bootstrap-user.mjs <用户名> <密码> sales
+```
 
-## 数据模型
-
-### 客户 (Customer)
-- 名称、联系人、电话、邮箱、地址
-
-### 发货单 (Shipment)
-- 提单号、船名、船东
-- 客户关联
-- 录入日期、船期、目的港
-- 品名、出单方式、装载类型
-- 单据状态、支付状态、收款状态
-- 货柜类型（多选）
-- 备注
-
-## 开发计划
-
-- [x] 基础页面结构
-- [x] 发货单表单
-- [x] 发货列表
-- [x] 客户管理
-- [x] 统计报表（基础框架）
-- [ ] 连接 Supabase 数据库
-- [ ] 实现真实 CRUD 操作
-- [ ] 用户认证
-- [ ] 数据导出功能
-- [ ] 图表可视化
-
-## 许可证
-
-MIT
+或在业务员账号登录后，直接通过网页「用户管理」新增账号。

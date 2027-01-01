@@ -14,34 +14,51 @@ model Customer {
   phone     String?
   email     String?
   address   String?
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-  
+  status    String   @default("active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
   shipments Shipment[]
+
+  @@map("customers")
 }
 
 model Shipment {
-  id            String   @id @default(uuid())
-  blNumber      String   @unique @map("bl_number")
-  shipName      String   @map("ship_name")
-  shipOwner     String?  @map("ship_owner")
-  customerId    String   @map("customer_id")
-  entryDate     DateTime @default(now()) @map("entry_date")
-  shipDate      DateTime? @map("ship_date")
-  destination   String?
-  productName   String?  @map("product_name")
-  issueType     String?  @map("issue_type")
-  loadType      String?  @map("load_type")
-  operator      String?
-  docStatus     String   @default("pending") @map("doc_status")
-  paymentStatus String   @default("unpaid") @map("payment_status")
-  collectStatus String   @default("uncollected") @map("collect_status")
-  containerTypes String[] @map("container_types")
-  remark        String?
-  createdAt     DateTime @default(now()) @map("created_at")
-  updatedAt     DateTime @updatedAt @map("updated_at")
-  
+  id               String   @id @default(uuid())
+  blNumber         String   @unique @map("bl_number")
+  shipName         String   @map("ship_name")
+  shipOwner        String?  @map("ship_owner")
+  customerId       String   @map("customer_id")
+  entryDate        DateTime @default(now()) @map("entry_date") @db.Date
+  shipDate         DateTime? @map("ship_date") @db.Date
+  destination      String?
+  productName      String?  @map("product_name")
+  issueType        String?  @map("issue_type")
+  loadType         String?  @map("load_type")
+  operator         String?
+  docStatus        String   @default("pending") @map("doc_status")
+  paymentStatus    String   @default("unpaid") @map("payment_status")
+  collectStatus    String   @default("uncollected") @map("collect_status")
+  rmbFee           Decimal? @map("rmb_fee") @db.Decimal(12, 2)
+  usdFee           Decimal? @map("usd_fee") @db.Decimal(12, 2)
+  containerTypes   String[] @map("container_types")
+  containerDetails Json     @default("[]") @map("container_details")
+  remark           String?
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
   customer Customer @relation(fields: [customerId], references: [id])
-  
+
   @@map("shipments")
+}
+
+model Profile {
+  id        String   @id
+  username  String   @unique
+  role      String
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("profiles")
 }

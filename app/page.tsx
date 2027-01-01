@@ -1,89 +1,61 @@
+'use client'
+
+import { useState, useEffect } from 'react'
 import Link from 'next/link'
-import { Ship, Plus, List, Users, BarChart3 } from 'lucide-react'
+import { Ship, Plus, List, Users, BarChart3, ShieldCheck, DollarSign } from 'lucide-react'
+import AppHeader from '@/components/AppHeader'
+import { useAuth } from '@/components/AuthContext'
 
 export default function Home() {
+  const { user } = useAuth()
+  const isSales = user?.role === 'sales'
+  const [stats, setStats] = useState<Record<string, number> | null>(null)
+
+  useEffect(() => {
+    fetch('/api/stats', { cache: 'no-store' })
+      .then(r => (r.ok ? r.json() : null))
+      .then(d => setStats(d))
+      .catch(() => {})
+  }, [])
+
+  const fmt = (v: unknown) => (typeof v === 'number' ? v.toLocaleString() : '-')
+
   return (
     <div className="min-h-screen bg-gradient-to-br from-primary-50 to-blue-100">
-      {/* Header */}
-      <header className="bg-white shadow-sm">
-        <div className="max-w-7xl mx-auto px-4 py-4 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <Ship className="w-8 h-8 text-primary-600" />
-            <h1 className="text-2xl font-bold text-gray-900">海运发货台账</h1>
-          </div>
-          <div className="text-sm text-gray-500">
-            Ocean Freight Ledger
-          </div>
-        </div>
-      </header>
+      <AppHeader />
 
-      {/* Main Content */}
-      <main className="max-w-7xl mx-auto px-4 py-12">
-        {/* Stats Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-6 mb-12">
-          <StatCard title="本月发货" value="12" icon={<Ship className="w-6 h-6" />} />
-          <StatCard title="待处理" value="3" icon={<List className="w-6 h-6" />} />
-          <StatCard title="客户数量" value="8" icon={<Users className="w-6 h-6" />} />
-          <StatCard title="本月收入" value="¥128,000" icon={<BarChart3 className="w-6 h-6" />} />
+      <main className="max-w-7xl mx-auto px-4 py-8">
+        <div className="mb-6">
+          <h2 className="text-2xl font-bold text-gray-900">欢迎使用海运发货台账</h2>
+          <p className="text-sm text-gray-500 mt-1">
+            {user ? `${user.username}，当前角色：${isSales ? '业务员' : '操作员'}` : '加载中...'}
+          </p>
         </div>
 
-        {/* Quick Actions */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5 mb-10">
+          <StatCard title="本月发货" value={`${fmt(stats?.monthCount)} 单`} icon={<Ship className="w-6 h-6" />} />
+          <StatCard title="待处理单据" value={`${fmt(stats?.pendingCount)} 单`} icon={<List className="w-6 h-6" />} />
+          {isSales ? (
+            <>
+              <StatCard title="本月 RMB 费用" value={`¥${fmt(stats?.rmbMonth)}`} icon={<DollarSign className="w-6 h-6" />} />
+              <StatCard title="本月 USD 费用" value={`$${fmt(stats?.usdMonth)}`} icon={<DollarSign className="w-6 h-6" />} />
+            </>
+          ) : (
+            <>
+              <StatCard title="有效发货总数" value={`${fmt(stats?.totalCount)} 单`} icon={<Ship className="w-6 h-6" />} />
+              <StatCard title="启用客户数" value={`${fmt(stats?.activeCustomers)} 家`} icon={<Users className="w-6 h-6" />} />
+            </>
+          )}
+        </div>
+
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <Link href="/shipments/new">
-            <div className="card p-8 hover:shadow-md transition-shadow cursor-pointer group">
-              <div className="flex items-center gap-4">
-                <div className="w-14 h-14 bg-primary-100 rounded-xl flex items-center justify-center group-hover:bg-primary-200 transition-colors">
-                  <Plus className="w-7 h-7 text-primary-600" />
-                </div>
-                <div>
-                  <h2 className="text-xl font-semibold text-gray-900">新建发货单</h2>
-                  <p className="text-gray-500 mt-1">录入新的海运发货信息</p>
-                </div>
-              </div>
-            </div>
-          </Link>
-
-          <Link href="/shipments">
-            <div className="card p-8 hover:shadow-md transition-shadow cursor-pointer group">
-              <div className="flex items-center gap-4">
-                <div className="w-14 h-14 bg-green-100 rounded-xl flex items-center justify-center group-hover:bg-green-200 transition-colors">
-                  <List className="w-7 h-7 text-green-600" />
-                </div>
-                <div>
-                  <h2 className="text-xl font-semibold text-gray-900">发货列表</h2>
-                  <p className="text-gray-500 mt-1">查看和管理所有发货记录</p>
-                </div>
-              </div>
-            </div>
-          </Link>
-
-          <Link href="/customers">
-            <div className="card p-8 hover:shadow-md transition-shadow cursor-pointer group">
-              <div className="flex items-center gap-4">
-                <div className="w-14 h-14 bg-orange-100 rounded-xl flex items-center justify-center group-hover:bg-orange-200 transition-colors">
-                  <Users className="w-7 h-7 text-orange-600" />
-                </div>
-                <div>
-                  <h2 className="text-xl font-semibold text-gray-900">客户管理</h2>
-                  <p className="text-gray-500 mt-1">管理客户资料和联系方式</p>
-                </div>
-              </div>
-            </div>
-          </Link>
-
-          <Link href="/reports">
-            <div className="card p-8 hover:shadow-md transition-shadow cursor-pointer group">
-              <div className="flex items-center gap-4">
-                <div className="w-14 h-14 bg-purple-100 rounded-xl flex items-center justify-center group-hover:bg-purple-200 transition-colors">
-                  <BarChart3 className="w-7 h-7 text-purple-600" />
-                </div>
-                <div>
-                  <h2 className="text-xl font-semibold text-gray-900">统计报表</h2>
-                  <p className="text-gray-500 mt-1">查看业务数据统计和分析</p>
-                </div>
-              </div>
-            </div>
-          </Link>
+          <ActionCard href="/shipments/new" icon={<Plus className="w-7 h-7 text-primary-600" />} bg="bg-primary-100" title="新建发货单" desc="录入新的海运发货信息" />
+          <ActionCard href="/shipments" icon={<List className="w-7 h-7 text-green-600" />} bg="bg-green-100" title="发货列表" desc="查看和管理所有发货记录" />
+          <ActionCard href="/customers" icon={<Users className="w-7 h-7 text-orange-600" />} bg="bg-orange-100" title="客户管理" desc="维护客户资料与启用状态" />
+          <ActionCard href="/reports" icon={<BarChart3 className="w-7 h-7 text-purple-600" />} bg="bg-purple-100" title="统计报表" desc="查看业务数据统计和分析" />
+          {isSales && (
+            <ActionCard href="/users" icon={<ShieldCheck className="w-7 h-7 text-indigo-600" />} bg="bg-indigo-100" title="用户管理" desc="新增用户、分配角色、重置密码" />
+          )}
         </div>
       </main>
     </div>
@@ -96,10 +68,28 @@ function StatCard({ title, value, icon }: { title: string; value: string; icon: 
       <div className="flex items-center justify-between">
         <div>
           <p className="text-sm text-gray-500">{title}</p>
-          <p className="text-3xl font-bold text-gray-900 mt-2">{value}</p>
+          <p className="text-2xl font-bold text-gray-900 mt-2">{value}</p>
         </div>
         <div className="text-primary-600">{icon}</div>
       </div>
     </div>
+  )
+}
+
+function ActionCard({ href, icon, bg, title, desc }: { href: string; icon: React.ReactNode; bg: string; title: string; desc: string }) {
+  return (
+    <Link href={href}>
+      <div className="card p-6 sm:p-8 hover:shadow-md transition-shadow cursor-pointer group h-full">
+        <div className="flex items-center gap-4">
+          <div className={`w-14 h-14 ${bg} rounded-xl flex items-center justify-center group-hover:scale-105 transition-transform shrink-0`}>
+            {icon}
+          </div>
+          <div>
+            <h2 className="text-lg font-semibold text-gray-900">{title}</h2>
+            <p className="text-gray-500 text-sm mt-1">{desc}</p>
+          </div>
+        </div>
+      </div>
+    </Link>
   )
 }
