@@ -1,8 +1,8 @@
 'use client'
 
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { useRouter } from 'next/navigation'
-import { Plus, Trash2 } from 'lucide-react'
+import { Plus, Trash2, RotateCcw, AlertTriangle, Save } from 'lucide-react'
 import { useAuth } from './AuthContext'
 import CustomerModal, { type Customer } from './CustomerModal'
 import {
@@ -14,14 +14,27 @@ import {
   LOAD_TYPES,
   STATUS_CONFIG,
 } from '@/lib/constants'
+import {
+  RMB_FEE_ITEMS,
+  buildLegacyFeeGroups,
+  createFeeGroup,
+  defaultRmbForQty,
+  groupRmbSubtotal,
+  groupUsdSubtotal,
+  round2,
+  syncFeeGroups,
+  type ContainerFeeGroup,
+  type RmbKey,
+} from '@/lib/fees'
 
 export interface ShipmentRecord {
   id: string
   bl_number: string
   ship_name: string
-  ship_owner?: string | null
+  ship_owner?: string | null // 界面标签：配载公司
   customer_id: string
-  customer?: { id: string; name: string; status: string } | null
+  customer?: { id: string; name: string; status: string; contact?: string | null } | null
+  customer_contact?: string | null
   entry_date: string
   ship_date?: string | null
   destination?: string | null
@@ -29,19 +42,43 @@ export interface ShipmentRecord {
   issue_type?: string | null
   load_type?: string | null
   operator?: string | null
+  manifest_qty?: number | null
+  bl_qty?: number | null
+  customs_declared?: boolean
+  customs_qty?: number | null
+  is_stuffed?: boolean
+  yard_address?: string | null
+  is_factory_stuff?: boolean
+  factory_address?: string | null
   doc_status: string
   payment_status?: string
   collect_status?: string
   rmb_fee?: number | null
   usd_fee?: number | null
+  declare_fee_usd?: number | null
   container_types?: string[]
   container_details?: { type: string; qty: number }[] | null
+  container_fees?: ContainerFeeGroup[] | null
   remark?: string | null
 }
 
 function todayLocal(): string {
   const d = new Date()
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+function initialQtyMap(initial?: ShipmentRecord | null): Record<string, number> {
+  const map: Record<string, number> = {}
+  if (initial?.container_details && initial.container_details.length > 0) {
+    for (const d of initial.container_details) map[d.type] = Number(d.qty) || 1
+  } else if (initial?.container_types) {
+    for (const t of initial.container_types) map[t] = (map[t] || 0) + 1
+  }
+  return map
+}
+
+function mapToDetails(qtyMap: Record<string, number>): { type: string; qty: number }[] {
+  return CONTAINER_TYPES.filter(t => qtyMap[t] !== undefined).map(t => ({ type: t, qty: Number(qtyMap[t]) || 0 }))
 }
 
 export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | null }) {
@@ -59,6 +96,7 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
     ship_name: initial?.ship_name || '',
     ship_owner: initial?.ship_owner || '',
     customer_id: initial?.customer_id || '',
+    customer_contact: initial?.customer_contact ?? initial?.customer?.contact ?? '',
     entry_date: (initial?.entry_date || todayLocal()).slice(0, 10),
     ship_date: (initial?.ship_date || '').slice(0, 10),
     destination: initial?.destination || '',
@@ -66,28 +104,92 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
     issue_type: initial?.issue_type || ISSUE_TYPES[0],
     load_type: initial?.load_type || LOAD_TYPES[0],
     operator: initial?.operator || '',
+    manifest_qty: initial?.manifest_qty != null ? String(initial.manifest_qty) : '',
+    bl_qty: initial?.bl_qty != null ? String(initial.bl_qty) : '',
+    customs_declared: Boolean(initial?.customs_declared),
+    customs_qty: initial?.customs_qty != null ? String(initial.customs_qty) : '1',
+    is_stuffed: Boolean(initial?.is_stuffed),
+    yard_address: initial?.yard_address || '',
+    is_factory_stuff: Boolean(initial?.is_factory_stuff),
+    factory_address: initial?.factory_address || '',
     doc_status: initial?.doc_status || 'pending',
     payment_status: initial?.payment_status || 'unpaid',
     collect_status: initial?.collect_status || 'uncollected',
-    rmb_fee: initial?.rmb_fee != null ? String(initial.rmb_fee) : '',
-    usd_fee: initial?.usd_fee != null ? String(initial.usd_fee) : '',
+    declare_fee_usd: initial?.declare_fee_usd != null ? String(initial.declare_fee_usd) : '',
     remark: initial?.remark || '',
   })
 
-  const [qtyMap, setQtyMap] = useState<Record<string, number>>(() => {
-    const map: Record<string, number> = {}
-    if (initial?.container_details && initial.container_details.length > 0) {
-      for (const d of initial.container_details) map[d.type] = d.qty
-    } else if (initial?.container_types) {
-      for (const t of initial.container_types) map[t] = (map[t] || 0) + 1
+  const [qtyMap, setQtyMap] = useState<Record<string, number>>(() => initialQtyMap(initial))
+
+  const [feeGroups, setFeeGroups] = useState<ContainerFeeGroup[]>(() => {
+    const details = mapToDetails(initialQtyMap(initial))
+    if (!initial) {
+      return details.map(d => createFeeGroup(d.type, d.qty))
     }
-    return map
+    if (Array.isArray(initial.container_fees) && initial.container_fees.length > 0) {
+      return syncFeeGroups(details, initial.container_fees)
+    }
+    return buildLegacyFeeGroups(details, initial.rmb_fee, initial.usd_fee)
   })
 
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
+  const [leaveTarget, setLeaveTarget] = useState<string | null>(null)
+  const leaveTargetRef = useRef<string | null>(null)
+  const savedRef = useRef(false)
+  const baselineRef = useRef<string | null>(null)
 
-  const loadCustomers = async () => {
+  // 脏数据（未保存改动）计算
+  const currentSnapshot = useMemo(
+    () =>
+      JSON.stringify({
+        form: role === 'sales' ? form : { ...form, payment_status: '', collect_status: '', declare_fee_usd: '' },
+        qtyMap,
+        feeGroups: role === 'sales' ? feeGroups : [],
+      }),
+    [form, qtyMap, feeGroups, role]
+  )
+
+  useEffect(() => {
+    if (!authLoading && baselineRef.current === null) {
+      baselineRef.current = currentSnapshot
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authLoading, currentSnapshot])
+
+  const isDirty = !authLoading && baselineRef.current !== null && currentSnapshot !== baselineRef.current
+
+  // 拦截内部链接点击（顶部菜单、返回等）
+  useEffect(() => {
+    const onClick = (e: MouseEvent) => {
+      if (!isDirty || savedRef.current || leaveTargetRef.current !== null) return
+      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
+      const target = e.target as HTMLElement | null
+      const anchor = target?.closest?.('a[href]') as HTMLAnchorElement | null
+      if (!anchor) return
+      const href = anchor.getAttribute('href') || ''
+      if (!href.startsWith('/')) return
+      e.preventDefault()
+      e.stopPropagation()
+      leaveTargetRef.current = href
+      setLeaveTarget(href)
+    }
+    document.addEventListener('click', onClick, true)
+    return () => document.removeEventListener('click', onClick, true)
+  }, [isDirty])
+
+  // 刷新 / 关闭浏览器标签提示
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (!isDirty || savedRef.current) return
+      e.preventDefault()
+      e.returnValue = ''
+    }
+    window.addEventListener('beforeunload', onBeforeUnload)
+    return () => window.removeEventListener('beforeunload', onBeforeUnload)
+  }, [isDirty])
+
+  const loadCustomers = useCallback(async () => {
     setLoadingCustomers(true)
     try {
       const res = await fetch('/api/customers', { cache: 'no-store' })
@@ -95,38 +197,82 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
     } finally {
       setLoadingCustomers(false)
     }
-  }
+  }, [])
 
   useEffect(() => {
     loadCustomers()
-  }, [])
+  }, [loadCustomers])
 
-  const set = (key: string, value: string) => setForm(prev => ({ ...prev, [key]: value }))
+  const set = (key: string, value: string | boolean) => setForm(prev => ({ ...prev, [key]: value }))
 
-  const selectedTypes = CONTAINER_TYPES.filter(t => qtyMap[t] !== undefined)
+  const handleCustomerChange = (cid: string) => {
+    const c = customers.find(x => x.id === cid)
+    setForm(prev => ({ ...prev, customer_id: cid, customer_contact: c?.contact || '' }))
+  }
 
-  const toggleType = (type: string) => {
-    setQtyMap(prev => {
-      const next = { ...prev }
-      if (next[type] !== undefined) {
-        delete next[type]
-      } else {
-        next[type] = 1
-      }
-      return next
+  // 同步费用分组与货柜数量
+  const syncFeesWithQtyMap = (nextQty: Record<string, number>, prevQty: Record<string, number>) => {
+    const details = mapToDetails(nextQty)
+    setFeeGroups(prev => {
+      const base = syncFeeGroups(details, prev)
+      // 对已有箱型数量发生变化的组，按比例调整 RMB 子费用金额（用户后续仍可手改）
+      return base.map(g => {
+        const prevGroup = prev.find(p => p.type === g.type)
+        const oldQ = prevQty[g.type]
+        if (prevGroup && oldQ && oldQ !== g.qty && oldQ > 0) {
+          const scaled = { ...g.rmb }
+          for (const item of RMB_FEE_ITEMS) {
+            scaled[item.key as RmbKey] = round2((prevGroup.rmb[item.key as RmbKey] * g.qty) / oldQ)
+          }
+          return { ...g, rmb: scaled }
+        }
+        return g
+      })
     })
   }
 
-  const setQty = (type: string, qty: number) => {
-    setQtyMap(prev => ({ ...prev, [type]: Number.isNaN(qty) ? 0 : qty }))
+  const toggleType = (type: string) => {
+    const next = { ...qtyMap }
+    if (next[type] !== undefined) {
+      delete next[type]
+    } else {
+      next[type] = 1
+    }
+    setQtyMap(next)
+    syncFeesWithQtyMap(next, qtyMap)
   }
 
-  const totalQty = useMemo(
-    () => selectedTypes.reduce((s, t) => s + Math.max(0, Number(qtyMap[t]) || 0), 0),
-    [selectedTypes, qtyMap]
-  )
+  const setContainerQty = (type: string, qty: number) => {
+    const next = { ...qtyMap, [type]: Number.isNaN(qty) ? 0 : qty }
+    setQtyMap(next)
+    syncFeesWithQtyMap(next, qtyMap)
+  }
 
-  // Include current customer in options even if it was later disabled (edit case)
+  const resetGroupDefault = (type: string) => {
+    const qty = Number(qtyMap[type]) || 1
+    setFeeGroups(prev => prev.map(g => (g.type === type ? { ...g, rmb: defaultRmbForQty(type, qty) } : g)))
+  }
+
+  const updateGroupRmb = (type: string, key: RmbKey, value: string) => {
+    const n = value === '' ? 0 : Number(value)
+    setFeeGroups(prev =>
+      prev.map(g => (g.type === type ? { ...g, rmb: { ...g.rmb, [key]: Number.isFinite(n) ? n : 0 } } : g))
+    )
+  }
+
+  const updateGroupUsdUnit = (type: string, value: string) => {
+    const n = value === '' ? 0 : Number(value)
+    setFeeGroups(prev => prev.map(g => (g.type === type ? { ...g, usd_unit: Number.isFinite(n) ? n : 0 } : g)))
+  }
+
+  const selectedTypes = CONTAINER_TYPES.filter(t => qtyMap[t] !== undefined)
+  const totalQty = useMemo(() => selectedTypes.reduce((s, t) => s + Math.max(0, Number(qtyMap[t]) || 0), 0), [selectedTypes, qtyMap])
+
+  const rmbTotal = useMemo(() => round2(feeGroups.reduce((s, g) => s + groupRmbSubtotal(g), 0)), [feeGroups])
+  const declareUsdNum = Number(form.declare_fee_usd) || 0
+  const usdDetailSum = useMemo(() => feeGroups.reduce((s, g) => s + (Number(g.usd_unit) || 0) * (Number(g.qty) || 0), 0), [feeGroups])
+  const usdTotal = useMemo(() => round2(usdDetailSum + declareUsdNum), [usdDetailSum, declareUsdNum])
+
   const customerOptions = useMemo(() => {
     const opts = customers.filter(c => c.status === 'active')
     const currentId = form.customer_id
@@ -134,37 +280,45 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
       const found = customers.find(c => c.id === currentId)
       if (found) return [...opts, found]
       if (initial?.customer) {
-        return [...opts, { id: currentId, name: initial.customer.name, contact: null, phone: null, email: null, address: null, status: 'disabled' as const }]
+        return [
+          ...opts,
+          { id: currentId, name: initial.customer.name, contact: null, phone: null, email: null, address: null, status: 'disabled' as const },
+        ]
       }
     }
     return opts
   }, [customers, form.customer_id, initial])
 
-  if (authLoading) {
-    return <div className="card p-12 text-center text-gray-500">加载用户信息...</div>
-  }
+  const selectedCustomerObj = useMemo(() => customers.find(c => c.id === form.customer_id), [customers, form.customer_id])
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault()
+  // 保存函数（供表单提交和“保存并离开”共用）
+  const doSave = async (): Promise<boolean> => {
     setError('')
-
     const details = selectedTypes
       .map(t => ({ type: t, qty: Number(qtyMap[t]) }))
       .sort((a, b) => (CONTAINER_TYPES as readonly string[]).indexOf(a.type) - (CONTAINER_TYPES as readonly string[]).indexOf(b.type))
 
-    if (details.length === 0) return setError('请至少选择一种货柜类型')
+    if (details.length === 0) {
+      setError('请至少选择一种货柜类型')
+      return false
+    }
     for (const d of details) {
       if (!Number.isInteger(d.qty) || d.qty < 1) {
-        return setError(`货柜 ${d.type} 的数量必须是大于 0 的整数`)
+        setError(`货柜 ${d.type} 的数量必须是大于 0 的整数`)
+        return false
       }
     }
-    if (!form.customer_id) return setError('请选择客户')
+    if (!form.customer_id) {
+      setError('请选择客户')
+      return false
+    }
 
     const body: Record<string, unknown> = {
       bl_number: form.bl_number,
       ship_name: form.ship_name,
       ship_owner: form.ship_owner,
       customer_id: form.customer_id,
+      customer_contact: form.customer_contact,
       entry_date: form.entry_date,
       ship_date: form.ship_date || null,
       destination: form.destination,
@@ -172,15 +326,27 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
       issue_type: form.issue_type,
       load_type: form.load_type,
       operator: form.operator,
+      manifest_qty: form.manifest_qty === '' ? null : Number(form.manifest_qty),
+      bl_qty: form.bl_qty === '' ? null : Number(form.bl_qty),
+      customs_declared: form.customs_declared,
+      customs_qty: form.customs_declared ? (form.customs_qty === '' ? null : Number(form.customs_qty)) : null,
+      is_stuffed: form.is_stuffed,
+      yard_address: form.is_stuffed ? form.yard_address : null,
+      is_factory_stuff: form.is_factory_stuff,
+      factory_address: form.is_factory_stuff ? form.factory_address : null,
       doc_status: form.doc_status,
       container_details: details,
       remark: form.remark,
     }
 
-    // Sales only fields (create: payment/collect status are not sent; server defaults to unpaid/uncollected)
     if (role === 'sales') {
-      body.rmb_fee = form.rmb_fee === '' ? null : Number(form.rmb_fee)
-      body.usd_fee = form.usd_fee === '' ? null : Number(form.usd_fee)
+      body.declare_fee_usd = form.declare_fee_usd === '' ? null : Number(form.declare_fee_usd)
+      body.container_fees = feeGroups.map(g => ({
+        type: g.type,
+        qty: Number(qtyMap[g.type]) || g.qty,
+        rmb: g.rmb,
+        usd_unit: Number(g.usd_unit) || 0,
+      }))
       if (isEdit) {
         body.payment_status = form.payment_status
         body.collect_status = form.collect_status
@@ -195,22 +361,80 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
         body: JSON.stringify(body),
       })
       const data = await res.json()
+      setSubmitting(false)
       if (!res.ok) {
         setError(data.error || '保存失败')
-        setSubmitting(false)
-        return
+        window.scrollTo({ top: 0, behavior: 'smooth' })
+        return false
       }
+      savedRef.current = true
+      baselineRef.current = currentSnapshot
+      return true
+    } catch {
+      setSubmitting(false)
+      setError('网络错误，请重试')
+      return false
+    }
+  }
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const ok = await doSave()
+    if (ok) {
       router.push('/shipments')
       router.refresh()
-    } catch {
-      setError('网络错误，请重试')
-      setSubmitting(false)
     }
+  }
+
+  const requestLeave = (href: string) => {
+    if (isDirty) {
+      leaveTargetRef.current = href
+      setLeaveTarget(href)
+    } else {
+      savedRef.current = true
+      router.push(href)
+    }
+  }
+
+  const handleSaveAndLeave = async () => {
+    const target = leaveTarget || '/shipments'
+    setLeaveTarget(null)
+    leaveTargetRef.current = null
+    const ok = await doSave()
+    if (ok) {
+      router.push(target)
+      router.refresh()
+    }
+  }
+
+  const handleDiscardAndLeave = () => {
+    const target = leaveTarget || '/shipments'
+    setLeaveTarget(null)
+    leaveTargetRef.current = null
+    savedRef.current = true
+    router.push(target)
+    router.refresh()
+  }
+
+  const handleStay = () => {
+    setLeaveTarget(null)
+    leaveTargetRef.current = null
+  }
+
+  if (authLoading) {
+    return <div className="card p-12 text-center text-gray-500">加载用户信息...</div>
   }
 
   return (
     <>
-      <form onSubmit={handleSubmit} className="card p-6 sm:p-8">
+      <form onSubmit={handleSubmit} className="card p-6 sm:p-8" onClick={e => {
+        // 顶部导航链接已被 document 捕获拦截；此处阻止表单内非提交跳转
+      }}>
+        {isDirty && (
+          <div className="mb-5 text-xs bg-amber-50 text-amber-800 border border-amber-200 rounded-lg px-3 py-2">
+            当前有未保存的修改，离开页面前会提醒您保存。
+          </div>
+        )}
         {error && <div className="mb-6 text-sm text-red-600 bg-red-50 rounded-lg p-3">{error}</div>}
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -220,18 +444,10 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
           <Field label="船名" required>
             <input type="text" value={form.ship_name} onChange={e => set('ship_name', e.target.value)} className="input-field" required />
           </Field>
-          <Field label="船东">
-            <input type="text" value={form.ship_owner} onChange={e => set('ship_owner', e.target.value)} className="input-field" placeholder="如 长荣海运 / 中远海运" />
-          </Field>
+
           <Field label="客户" required>
             <div className="flex gap-2">
-              <select
-                value={form.customer_id}
-                onChange={e => set('customer_id', e.target.value)}
-                className="input-field flex-1"
-                required
-                disabled={loadingCustomers}
-              >
+              <select value={form.customer_id} onChange={e => handleCustomerChange(e.target.value)} className="input-field flex-1" required disabled={loadingCustomers}>
                 <option value="">{loadingCustomers ? '加载客户中...' : '请选择客户'}</option>
                 {customerOptions.map(c => (
                   <option key={c.id} value={c.id}>
@@ -251,34 +467,70 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
               </button>
             </div>
           </Field>
+          <Field label="客户联系人">
+            <input
+              type="text"
+              value={form.customer_contact}
+              onChange={e => set('customer_contact', e.target.value)}
+              className="input-field"
+              placeholder="选择客户后自动带出，可修改"
+            />
+            {selectedCustomerObj?.phone && <p className="text-xs text-gray-400 mt-1">客户联系电话：{selectedCustomerObj.phone}</p>}
+          </Field>
+
           <Field label="录入日期" required>
             <input type="date" value={form.entry_date} onChange={e => set('entry_date', e.target.value)} className="input-field" required />
           </Field>
           <Field label="船期">
             <input type="date" value={form.ship_date} onChange={e => set('ship_date', e.target.value)} className="input-field" />
           </Field>
+
           <Field label="目的港">
             <input type="text" value={form.destination} onChange={e => set('destination', e.target.value)} className="input-field" placeholder="如 洛杉矶 / 鹿特丹" />
           </Field>
           <Field label="品名">
             <input type="text" value={form.product_name} onChange={e => set('product_name', e.target.value)} className="input-field" />
           </Field>
-          <Field label="出单方式">
-            <select value={form.issue_type} onChange={e => set('issue_type', e.target.value)} className="input-field">
-              {ISSUE_TYPES.map(t => (
-                <option key={t} value={t}>{t}</option>
-              ))}
-            </select>
-          </Field>
+
+          {/* 出单方式 + 仓单数量 + 提单数量（仓单/提单数量紧跟出单方式后） */}
+          <div className="md:col-span-2 grid grid-cols-1 sm:grid-cols-3 gap-4 bg-gray-50/60 rounded-lg p-3 border border-gray-100">
+            <Field label="出单方式">
+              <select value={form.issue_type} onChange={e => set('issue_type', e.target.value)} className="input-field bg-white">
+                {ISSUE_TYPES.map(t => (
+                  <option key={t} value={t}>{t}</option>
+                ))}
+              </select>
+            </Field>
+            <Field label="仓单数量（整数）">
+              <input
+                type="number"
+                min="0"
+                step="1"
+                value={form.manifest_qty}
+                onChange={e => set('manifest_qty', e.target.value)}
+                className="input-field bg-white"
+                placeholder="如 1"
+              />
+            </Field>
+            <Field label="提单数量（整数）">
+              <input
+                type="number"
+                min="0"
+                step="1"
+                value={form.bl_qty}
+                onChange={e => set('bl_qty', e.target.value)}
+                className="input-field bg-white"
+                placeholder="如 3"
+              />
+            </Field>
+          </div>
+
           <Field label="装载类型">
             <select value={form.load_type} onChange={e => set('load_type', e.target.value)} className="input-field">
               {LOAD_TYPES.map(t => (
                 <option key={t} value={t}>{t}</option>
               ))}
             </select>
-          </Field>
-          <Field label="操作员">
-            <input type="text" value={form.operator} onChange={e => set('operator', e.target.value)} className="input-field" placeholder="负责操作的人员姓名" />
           </Field>
           <Field label="单据状态">
             <select value={form.doc_status} onChange={e => set('doc_status', e.target.value)} className="input-field">
@@ -287,6 +539,101 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
               ))}
             </select>
           </Field>
+
+          {/* 操作员 → 配载公司（配载公司紧跟操作员之后） */}
+          <Field label="操作员">
+            <input type="text" value={form.operator} onChange={e => set('operator', e.target.value)} className="input-field" placeholder="负责操作的人员姓名" />
+          </Field>
+          <Field label="配载公司">
+            <input type="text" value={form.ship_owner} onChange={e => set('ship_owner', e.target.value)} className="input-field" placeholder="如 长荣海运 / 中远海运" />
+          </Field>
+        </div>
+
+        {/* 报关 / 装箱 / 产装 */}
+        <div className="mt-6 border-t border-gray-100 pt-6">
+          <h3 className="text-sm font-semibold text-gray-700 mb-4">报关与装箱信息</h3>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+            {/* 报关 */}
+            <div className="rounded-lg border border-gray-200 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <label className="text-sm font-medium text-gray-700">报关</label>
+                <select
+                  value={form.customs_declared ? 'yes' : 'no'}
+                  onChange={e => set('customs_declared', e.target.value === 'yes')}
+                  className="input-field w-24"
+                >
+                  <option value="no">否</option>
+                  <option value="yes">是</option>
+                </select>
+              </div>
+              {form.customs_declared && (
+                <Field label="报关单数量（整数）" required>
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={form.customs_qty}
+                    onChange={e => set('customs_qty', e.target.value)}
+                    className="input-field"
+                    required
+                    placeholder="如 1"
+                  />
+                </Field>
+              )}
+            </div>
+
+            {/* 装箱（独立开关） */}
+            <div className="rounded-lg border border-gray-200 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <label className="text-sm font-medium text-gray-700">装箱</label>
+                <select
+                  value={form.is_stuffed ? 'yes' : 'no'}
+                  onChange={e => set('is_stuffed', e.target.value === 'yes')}
+                  className="input-field w-24"
+                >
+                  <option value="no">否</option>
+                  <option value="yes">是</option>
+                </select>
+              </div>
+              {form.is_stuffed && (
+                <Field label="堆场详细地址">
+                  <input
+                    type="text"
+                    value={form.yard_address}
+                    onChange={e => set('yard_address', e.target.value)}
+                    className="input-field"
+                    placeholder="请输入堆场详细地址"
+                  />
+                </Field>
+              )}
+            </div>
+
+            {/* 产装（独立开关） */}
+            <div className="rounded-lg border border-gray-200 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <label className="text-sm font-medium text-gray-700">产装</label>
+                <select
+                  value={form.is_factory_stuff ? 'yes' : 'no'}
+                  onChange={e => set('is_factory_stuff', e.target.value === 'yes')}
+                  className="input-field w-24"
+                >
+                  <option value="no">否</option>
+                  <option value="yes">是</option>
+                </select>
+              </div>
+              {form.is_factory_stuff && (
+                <Field label="产装详细地址">
+                  <input
+                    type="text"
+                    value={form.factory_address}
+                    onChange={e => set('factory_address', e.target.value)}
+                    className="input-field"
+                    placeholder="请输入产装详细地址"
+                  />
+                </Field>
+              )}
+            </div>
+          </div>
         </div>
 
         {/* 货柜类型与数量 */}
@@ -306,9 +653,7 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
                   type="button"
                   onClick={() => toggleType(type)}
                   className={`px-3.5 py-2 rounded-lg border text-sm transition-colors ${
-                    active
-                      ? 'bg-primary-600 text-white border-primary-600'
-                      : 'bg-white text-gray-700 border-gray-300 hover:border-primary-400'
+                    active ? 'bg-primary-600 text-white border-primary-600' : 'bg-white text-gray-700 border-gray-300 hover:border-primary-400'
                   }`}
                 >
                   {type}
@@ -330,7 +675,7 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
                     max={9999}
                     step={1}
                     value={qtyMap[type]}
-                    onChange={e => setQty(type, parseInt(e.target.value, 10))}
+                    onChange={e => setContainerQty(type, parseInt(e.target.value, 10))}
                     className="input-field flex-1 text-center"
                     required
                   />
@@ -344,52 +689,132 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
           )}
         </div>
 
-        {/* 业务员专属：费用、支付状态、收款状态 */}
+        {/* 业务员专属：按箱型分组的费用明细、申报费USD、合计 */}
         {role === 'sales' && (
           <div className="mt-6 border-t border-gray-100 pt-6">
-            <h3 className="text-sm font-semibold text-gray-700 mb-4">费用与结算（仅业务员可见）</h3>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              <Field label="RMB 费用（元）">
-                <input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={form.rmb_fee}
-                  onChange={e => set('rmb_fee', e.target.value)}
-                  className="input-field"
-                  placeholder="如 8500"
-                />
-              </Field>
-              <Field label="USD 费用（美元）">
-                <input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={form.usd_fee}
-                  onChange={e => set('usd_fee', e.target.value)}
-                  className="input-field"
-                  placeholder="如 1200"
-                />
-              </Field>
-              {isEdit && (
-                <>
-                  <Field label="支付状态">
-                    <select value={form.payment_status} onChange={e => set('payment_status', e.target.value)} className="input-field">
-                      {PAYMENT_STATUS.map(s => (
-                        <option key={s} value={s}>{STATUS_CONFIG.payment[s].label}</option>
-                      ))}
-                    </select>
-                  </Field>
-                  <Field label="收款状态">
-                    <select value={form.collect_status} onChange={e => set('collect_status', e.target.value)} className="input-field">
-                      {COLLECT_STATUS.map(s => (
-                        <option key={s} value={s}>{STATUS_CONFIG.collect[s].label}</option>
-                      ))}
-                    </select>
-                  </Field>
-                </>
+            <div className="flex flex-wrap items-center justify-between mb-4 gap-2">
+              <h3 className="text-sm font-semibold text-gray-700">费用明细与合计（仅业务员可见）</h3>
+              {feeGroups.length > 0 && (
+                <p className="text-xs text-gray-500">每个箱型的子费用默认值 = 单价 × 数量，可直接修改</p>
               )}
             </div>
+
+            {/* 申报费（美元） */}
+            <div className="mb-5 max-w-sm">
+              <Field label="申报费（美元）">
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={form.declare_fee_usd}
+                  onChange={e => set('declare_fee_usd', e.target.value)}
+                  className="input-field"
+                  placeholder="如 35（计入下方 USD 费用合计）"
+                />
+              </Field>
+            </div>
+
+            {feeGroups.length === 0 ? (
+              <p className="text-sm text-gray-400 bg-gray-50 rounded-lg p-4">请先在上面勾选货柜类型，系统会自动生成对应费用明细。</p>
+            ) : (
+              <div className="space-y-4">
+                {feeGroups.map(g => {
+                  const usdSub = round2((Number(g.usd_unit) || 0) * (Number(g.qty) || 0))
+                  return (
+                    <div key={g.type} className="rounded-xl border border-gray-200 bg-gray-50/60 p-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                        <div className="flex items-center gap-2">
+                          <span className="bg-primary-600 text-white text-xs font-semibold px-2.5 py-1 rounded-md">{g.type}</span>
+                          <span className="text-sm text-gray-600">数量：<b>{qtyMap[g.type] ?? g.qty}</b> 柜</span>
+                        </div>
+                        <div className="flex items-center gap-3 text-sm">
+                          <span className="text-gray-600">组 RMB 小计：<b className="text-gray-900">¥{groupRmbSubtotal(g).toLocaleString()}</b></span>
+                          <button
+                            type="button"
+                            onClick={() => resetGroupDefault(g.type)}
+                            className="text-xs text-primary-600 hover:underline flex items-center gap-1"
+                            title="将本组 RMB 子费用恢复为该箱型默认单价×数量"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            重置RMB默认价
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-3">
+                        {RMB_FEE_ITEMS.map(item => (
+                          <div key={item.key}>
+                            <label className="block text-xs text-gray-600 mb-1">{item.label}（元）</label>
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              value={g.rmb[item.key as RmbKey]}
+                              onChange={e => updateGroupRmb(g.type, item.key as RmbKey, e.target.value)}
+                              className="input-field text-sm py-1.5 bg-white"
+                            />
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="flex flex-wrap items-end gap-4 pt-2 border-t border-gray-200/70">
+                        <div className="w-48">
+                          <label className="block text-xs text-gray-600 mb-1">USD 单价（每柜，美元）</label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={g.usd_unit}
+                            onChange={e => updateGroupUsdUnit(g.type, e.target.value)}
+                            className="input-field text-sm py-1.5 bg-white"
+                            placeholder="如 1200"
+                          />
+                        </div>
+                        <div className="text-sm text-gray-600 pb-2">
+                          USD 小计 = 单价 × {g.qty} = <b className="text-gray-900">${usdSub.toLocaleString()}</b>
+                        </div>
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+
+            {/* 合计栏 */}
+            <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="rounded-xl bg-primary-50 border border-primary-100 p-4">
+                <p className="text-xs text-primary-700 mb-1">RMB 费用合计（自动汇总，不可手改）</p>
+                <p className="text-2xl font-bold text-primary-800">¥{rmbTotal.toLocaleString()}</p>
+                <p className="text-xs text-gray-500 mt-1">等于各箱型 8 项 RMB 子费用之和</p>
+              </div>
+              <div className="rounded-xl bg-emerald-50 border border-emerald-100 p-4">
+                <p className="text-xs text-emerald-700 mb-1">USD 费用合计（自动汇总，含申报费）</p>
+                <p className="text-2xl font-bold text-emerald-800">${usdTotal.toLocaleString()}</p>
+                <p className="text-xs text-gray-500 mt-1">
+                  箱型 USD 明细 ${round2(usdDetailSum).toLocaleString()} + 申报费 ${declareUsdNum.toLocaleString()}
+                </p>
+              </div>
+            </div>
+
+            {/* 支付与收款状态（仅编辑页显示；新建默认未支付/未收款） */}
+            {isEdit && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mt-6 pt-5 border-t border-gray-100">
+                <Field label="支付状态">
+                  <select value={form.payment_status} onChange={e => set('payment_status', e.target.value)} className="input-field">
+                    {PAYMENT_STATUS.map(s => (
+                      <option key={s} value={s}>{STATUS_CONFIG.payment[s].label}</option>
+                    ))}
+                  </select>
+                </Field>
+                <Field label="收款状态">
+                  <select value={form.collect_status} onChange={e => set('collect_status', e.target.value)} className="input-field">
+                    {COLLECT_STATUS.map(s => (
+                      <option key={s} value={s}>{STATUS_CONFIG.collect[s].label}</option>
+                    ))}
+                  </select>
+                </Field>
+              </div>
+            )}
             {!isEdit && (
               <p className="text-xs text-gray-500 mt-3">
                 新建单据的支付状态、收款状态默认分别为「未支付」「未收款」，保存后可在编辑页修改。
@@ -405,8 +830,8 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
         </div>
 
         <div className="mt-8 flex justify-end gap-3">
-          <button type="button" onClick={() => router.push('/shipments')} className="btn-secondary px-6">
-            取消
+          <button type="button" onClick={() => requestLeave('/shipments')} className="btn-secondary px-6">
+            返回/取消
           </button>
           <button type="submit" disabled={submitting} className="btn-primary px-8 disabled:opacity-50">
             {submitting ? '保存中...' : isEdit ? '保存修改' : '保存发货单'}
@@ -419,9 +844,42 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
         onClose={() => setCustomerModalOpen(false)}
         onSaved={customer => {
           setCustomers(prev => [...prev, customer].sort((a, b) => a.name.localeCompare(b.name)))
-          if (customer.status === 'active') set('customer_id', customer.id)
+          if (customer.status === 'active') {
+            setForm(prev => ({ ...prev, customer_id: customer.id, customer_contact: customer.contact || '' }))
+          }
         }}
       />
+
+      {/* 未保存离开确认弹窗 */}
+      {leaveTarget !== null && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-xl shadow-xl w-full max-w-md p-6">
+            <div className="flex items-center gap-3 mb-3">
+              <div className="w-10 h-10 bg-amber-100 rounded-full flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5 text-amber-600" />
+              </div>
+              <h3 className="text-lg font-semibold text-gray-900">当前发货单尚未保存</h3>
+            </div>
+            <p className="text-sm text-gray-600 mb-6">您有刚录入或修改的内容还未保存，是否先保存此单？</p>
+            <div className="space-y-2.5">
+              <button
+                onClick={handleSaveAndLeave}
+                disabled={submitting}
+                className="w-full btn-primary flex items-center justify-center gap-2 py-2.5 disabled:opacity-50"
+              >
+                <Save className="w-4 h-4" />
+                {submitting ? '正在保存...' : '保存此单并离开'}
+              </button>
+              <button onClick={handleDiscardAndLeave} disabled={submitting} className="w-full btn-secondary py-2.5 text-red-600 hover:bg-red-50 disabled:opacity-50">
+                不保存，直接离开
+              </button>
+              <button onClick={handleStay} disabled={submitting} className="w-full text-gray-600 hover:bg-gray-50 py-2.5 rounded-lg text-sm font-medium">
+                继续录入（留在本页）
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   )
 }

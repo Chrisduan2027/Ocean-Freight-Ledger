@@ -28,9 +28,12 @@ export async function POST(request: Request) {
   const admin = getAdminClient()
 
   // Verify customer exists and is active
-  const { data: cust } = await admin.from('customers').select('id, status').eq('id', payload.customer_id).maybeSingle()
+  const { data: cust } = await admin.from('customers').select('id, status, contact').eq('id', payload.customer_id).maybeSingle()
   if (!cust) return NextResponse.json({ error: '所选客户不存在' }, { status: 400 })
   if (cust.status !== 'active') return NextResponse.json({ error: '所选客户已停用，不能新建发货单' }, { status: 400 })
+  if (payload.customer_contact === undefined || payload.customer_contact === null) {
+    payload.customer_contact = cust.contact || null
+  }
 
   const { data, error: dbError } = await admin
     .from('shipments')

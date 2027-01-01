@@ -24,13 +24,14 @@ export async function PATCH(request: Request, { params }: { params: { id: string
   if (error) return error
 
   const body = await request.json()
-  const { payload, error: vErr } = buildShipmentPayload(body, ctx.role, false)
-  if (vErr) return NextResponse.json({ error: vErr }, { status: 400 })
-
   const admin = getAdminClient()
 
-  const { data: existing } = await admin.from('shipments').select('id, customer_id').eq('id', params.id).maybeSingle()
+  const { data: existing, error: fetchErr } = await admin.from('shipments').select('*').eq('id', params.id).maybeSingle()
+  if (fetchErr) return NextResponse.json({ error: fetchErr.message }, { status: 500 })
   if (!existing) return NextResponse.json({ error: '发货单不存在' }, { status: 404 })
+
+  const { payload, error: vErr } = buildShipmentPayload(body, ctx.role, false, existing)
+  if (vErr) return NextResponse.json({ error: vErr }, { status: 400 })
 
   // Only require active customer when switching to a different customer
   if (payload.customer_id !== undefined && payload.customer_id !== existing.customer_id) {

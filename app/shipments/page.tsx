@@ -7,7 +7,23 @@ import AppHeader from '@/components/AppHeader'
 import { useAuth } from '@/components/AuthContext'
 import { STATUS_CONFIG, formatContainerSummary, containerTotalQty } from '@/lib/constants'
 import { downloadCsv, todayFilename } from '@/lib/export'
+import { RMB_FEE_ITEMS, summarizeRmbItems } from '@/lib/fees'
 import type { ShipmentRecord } from '@/components/ShipmentForm'
+
+function LogisticsTags({ s }: { s: ShipmentRecord }) {
+  const tags: { label: string; cls: string }[] = []
+  if (s.customs_declared) tags.push({ label: `报关${s.customs_qty ? `×${s.customs_qty}` : ''}`, cls: 'bg-blue-50 text-blue-700' })
+  if (s.is_stuffed) tags.push({ label: '装箱', cls: 'bg-green-50 text-green-700' })
+  if (s.is_factory_stuff) tags.push({ label: '产装', cls: 'bg-purple-50 text-purple-700' })
+  if (tags.length === 0) return <span className="text-gray-400 text-xs">-</span>
+  return (
+    <div className="flex flex-wrap gap-1">
+      {tags.map(t => (
+        <span key={t.label} className={`text-xs px-1.5 py-0.5 rounded ${t.cls}`}>{t.label}</span>
+      ))}
+    </div>
+  )
+}
 
 export default function ShipmentsListPage() {
   const { user } = useAuth()
@@ -48,7 +64,6 @@ export default function ShipmentsListPage() {
     return shipments.filter(s => {
       if (docStatusFilter !== 'all' && s.doc_status !== docStatusFilter) return false
       if (customerFilter !== 'all' && s.customer_id !== customerFilter) return false
-      // 船期范围筛选（闭区间，未填船期的记录不参与日期筛选）
       if (shipFrom || shipTo) {
         if (!s.ship_date) return false
         const sd = s.ship_date.slice(0, 10)
@@ -60,6 +75,7 @@ export default function ShipmentsListPage() {
         s.bl_number?.toLowerCase().includes(kw) ||
         s.ship_name?.toLowerCase().includes(kw) ||
         s.customer?.name?.toLowerCase().includes(kw) ||
+        s.customer_contact?.toLowerCase().includes(kw) ||
         s.destination?.toLowerCase().includes(kw) ||
         s.product_name?.toLowerCase().includes(kw)
       )
@@ -79,39 +95,64 @@ export default function ShipmentsListPage() {
   const handleExport = () => {
     const label = (status: string | undefined, group: Record<string, { label: string }>) =>
       (status && group[status]?.label) || status || ''
+    const yn = (v?: boolean) => (v ? '是' : '否')
 
     const headers = [
-      '提单号', '客户', '船名', '船东', '录入日期', '船期', '目的港', '品名',
-      '出单方式', '装载类型', '操作员', '单据状态', '货柜明细', '总箱数',
-      ...(isSales ? ['RMB费用', 'USD费用', '支付状态', '收款状态'] : []),
+      '提单号', '客户', '客户联系人', '船名', '配载公司', '录入日期', '船期', '目的港', '品名',
+      '出单方式', '仓单数量', '提单数量', '报关', '报关单数量', '装箱', '堆场详细地址', '产装', '产装详细地址',
+      '装载类型', '操作员', '单据状态', '货柜明细', '总箱数',
+      ...(isSales
+        ? [
+            ...RMB_FEE_ITEMS.map(i => `${i.label}(元)`),
+            'RMB费用合计',
+            'USD费用合计(含申报费)',
+            '申报费(美元)',
+          ]
+        : []),
+      ...(isSales ? ['支付状态', '收款状态'] : []),
       '备注',
     ]
 
-    const rows = filteredShipments.map(s => [
-      s.bl_number,
-      s.customer?.name || '',
-      s.ship_name,
-      s.ship_owner || '',
-      (s.entry_date || '').slice(0, 10),
-      s.ship_date ? s.ship_date.slice(0, 10) : '',
-      s.destination || '',
-      s.product_name || '',
-      s.issue_type || '',
-      s.load_type || '',
-      s.operator || '',
-      label(s.doc_status, STATUS_CONFIG.doc),
-      formatContainerSummary(s) === '-' ? '' : formatContainerSummary(s),
-      containerTotalQty(s),
-      ...(isSales
+    const rows = filteredShipments.map(s => {
+      const feeSum = summarizeRmbItems(s)
+      const baseRow: unknown[] = [
+        s.bl_number,
+        s.customer?.name || '',
+        s.customer_contact || '',
+        s.ship_name,
+        s.ship_owner || '',
+        (s.entry_date || '').slice(0, 10),
+        s.ship_date ? s.ship_date.slice(0, 10) : '',
+        s.destination || '',
+        s.product_name || '',
+        s.issue_type || '',
+        s.manifest_qty ?? '',
+        s.bl_qty ?? '',
+        yn(s.customs_declared),
+        s.customs_declared ? s.customs_qty ?? '' : '',
+        yn(s.is_stuffed),
+        s.is_stuffed ? s.yard_address || '' : '',
+        yn(s.is_factory_stuff),
+        s.is_factory_stuff ? s.factory_address || '' : '',
+        s.load_type || '',
+        s.operator || '',
+        label(s.doc_status, STATUS_CONFIG.doc),
+        formatContainerSummary(s) === '-' ? '' : formatContainerSummary(s),
+        containerTotalQty(s),
+      ]
+      const feeRow: unknown[] = isSales
         ? [
-            s.rmb_fee != null ? s.rmb_fee : '',
-            s.usd_fee != null ? s.usd_fee : '',
-            label(s.payment_status || 'unpaid', STATUS_CONFIG.payment),
-            label(s.collect_status || 'uncollected', STATUS_CONFIG.collect),
+            ...RMB_FEE_ITEMS.map(i => (feeSum.items[i.key] || 0) || ''),
+            feeSum.total || '',
+            s.usd_fee ?? '',
+            s.declare_fee_usd ?? '',
           ]
-        : []),
-      s.remark || '',
-    ])
+        : []
+      const payRow: unknown[] = isSales
+        ? [label(s.payment_status || 'unpaid', STATUS_CONFIG.payment), label(s.collect_status || 'uncollected', STATUS_CONFIG.collect)]
+        : []
+      return [...baseRow, ...feeRow, ...payRow, s.remark || '']
+    })
 
     downloadCsv(todayFilename('发货列表'), headers, rows)
   }
@@ -122,21 +163,20 @@ export default function ShipmentsListPage() {
     return <span className={`inline-flex px-2 py-0.5 text-xs font-semibold rounded-full ${cfg.class}`}>{cfg.label}</span>
   }
 
-  const colCount = isSales ? 14 : 10
+  const colCount = isSales ? 16 : 12
 
   return (
     <div className="min-h-screen bg-gray-50">
       <AppHeader title="发货列表" />
 
       <main className="max-w-7xl mx-auto px-4 py-6">
-        {/* 筛选区 */}
         <div className="card p-4 mb-5 space-y-3">
           <div className="flex flex-wrap items-center gap-3">
             <div className="relative flex-1 min-w-[220px]">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-400" />
               <input
                 type="text"
-                placeholder="搜索提单号、船名、客户、目的港、品名..."
+                placeholder="搜索提单号、船名、客户、联系人、目的港、品名..."
                 value={searchTerm}
                 onChange={e => setSearchTerm(e.target.value)}
                 className="input-field pl-10"
@@ -166,26 +206,10 @@ export default function ShipmentsListPage() {
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-gray-100">
             <div className="flex flex-wrap items-center gap-2 text-sm">
               <span className="text-gray-600 font-medium mr-1">船期范围</span>
-              <input
-                type="date"
-                value={shipFrom}
-                max={shipTo || undefined}
-                onChange={e => setShipFrom(e.target.value)}
-                className="input-field w-auto"
-                title="船期开始日期"
-              />
+              <input type="date" value={shipFrom} max={shipTo || undefined} onChange={e => setShipFrom(e.target.value)} className="input-field w-auto" title="船期开始日期" />
               <span className="text-gray-400">至</span>
-              <input
-                type="date"
-                value={shipTo}
-                min={shipFrom || undefined}
-                onChange={e => setShipTo(e.target.value)}
-                className="input-field w-auto"
-                title="船期结束日期"
-              />
-              {(shipFrom || shipTo) && (
-                <span className="text-xs text-gray-400 ml-1">（未填船期的单据不计入）</span>
-              )}
+              <input type="date" value={shipTo} min={shipFrom || undefined} onChange={e => setShipTo(e.target.value)} className="input-field w-auto" title="船期结束日期" />
+              {(shipFrom || shipTo) && <span className="text-xs text-gray-400 ml-1">（未填船期的单据不计入）</span>}
             </div>
 
             <div className="flex items-center gap-2">
@@ -202,7 +226,7 @@ export default function ShipmentsListPage() {
         </div>
 
         <p className="text-xs text-gray-500 mb-3">
-          共 {filteredShipments.length} 条记录 · 单据不直接删除，不再执行的业务可通过编辑将单据状态改为「已取消」
+          共 {filteredShipments.length} 条记录 · 完整字段请点击「编辑」查看；导出 CSV 包含全部字段
         </p>
 
         <div className="card overflow-hidden">
@@ -215,12 +239,14 @@ export default function ShipmentsListPage() {
                   <tr>
                     <Th>提单号</Th>
                     <Th>客户</Th>
+                    <Th>客户联系人</Th>
                     <Th>船名</Th>
                     <Th>录入日期</Th>
                     <Th>船期</Th>
                     <Th>目的港</Th>
                     <Th>品名</Th>
                     <Th>货柜明细</Th>
+                    <Th>报关/装箱</Th>
                     <Th>单据</Th>
                     {isSales && (
                       <>
@@ -245,12 +271,14 @@ export default function ShipmentsListPage() {
                       <tr key={s.id} className="hover:bg-gray-50">
                         <td className="px-4 py-3 whitespace-nowrap text-sm font-medium text-gray-900">{s.bl_number}</td>
                         <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-900">{s.customer?.name || '-'}</td>
+                        <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-700">{s.customer_contact || s.customer?.contact || '-'}</td>
                         <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-700">{s.ship_name}</td>
                         <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-500">{(s.entry_date || '').slice(0, 10)}</td>
                         <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-500">{s.ship_date ? s.ship_date.slice(0, 10) : '-'}</td>
                         <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-700">{s.destination || '-'}</td>
                         <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-700">{s.product_name || '-'}</td>
                         <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-700">{formatContainerSummary(s)}</td>
+                        <td className="px-4 py-3"><LogisticsTags s={s} /></td>
                         <td className="px-4 py-3 whitespace-nowrap">{badge(s.doc_status, STATUS_CONFIG.doc)}</td>
                         {isSales && (
                           <>

@@ -1,5 +1,6 @@
 export const CONTAINER_TYPES = [
   '20GP', '40GP', '40HQ', '45HQ', '20OT', '40OT', '20FR', '40FR', '20RF', '40RF',
+  '40OQ', '40FQ', '20OC', '40RQ',
 ] as const
 
 export const DOC_STATUS = ['pending', 'processing', 'completed', 'cancelled'] as const
