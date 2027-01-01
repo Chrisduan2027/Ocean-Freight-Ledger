@@ -42,6 +42,8 @@ model Shipment {
   rmbFee           Decimal? @map("rmb_fee") @db.Decimal(12, 2)
   usdFee           Decimal? @map("usd_fee") @db.Decimal(12, 2)
   declareFeeUsd    Decimal? @map("declare_fee_usd") @db.Decimal(12, 2)
+  amendDeclareFeeUsd Decimal? @map("amend_declare_fee_usd") @db.Decimal(12, 2)
+  otherSurchargeUsd Decimal? @map("other_surcharge_usd") @db.Decimal(12, 2)
   containerTypes   String[] @map("container_types")
   containerDetails Json     @default("[]") @map("container_details")
   containerFees    Json     @default("[]") @map("container_fees")

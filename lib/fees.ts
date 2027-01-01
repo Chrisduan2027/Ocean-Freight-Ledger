@@ -13,7 +13,7 @@ export const RMB_FEE_ITEMS = [
   { key: 'doc', label: '文件费' },
   { key: 'manifest', label: '舱单费' },
   { key: 'telex', label: '电放费' },
-  { key: 'amend_decl', label: '改申报费' },
+  { key: 'amend_decl', label: '改单费' },
   { key: 'other', label: '其他' },
 ] as const
 
@@ -155,14 +155,21 @@ export function summarizeRmbItems(shipment: {
 export function buildServerFeeFields(
   rawGroups: unknown,
   containerDetails: { type: string; qty: number }[],
-  rawDeclareFeeUsd: unknown
+  rawDeclareFeeUsd: unknown,
+  rawAmendDeclareFeeUsd: unknown = undefined,
+  rawOtherSurchargeUsd: unknown = undefined
 ): {
   container_fees: ContainerFeeGroup[]
   rmb_fee: number
   usd_fee: number
   declare_fee_usd: number | null
+  amend_declare_fee_usd: number | null
+  other_surcharge_usd: number | null
   error?: string
 } {
+  const errRet = (error: string) => ({
+    container_fees: [], rmb_fee: 0, usd_fee: 0, declare_fee_usd: null, amend_declare_fee_usd: null, other_surcharge_usd: null, error,
+  })
   const arr = Array.isArray(rawGroups) ? rawGroups : []
   const groups: ContainerFeeGroup[] = []
 
@@ -176,12 +183,11 @@ export function buildServerFeeFields(
     for (const item of RMB_FEE_ITEMS) {
       const rawVal = found?.rmb ? (found.rmb as Record<string, unknown>)[item.key] : undefined
       if (rawVal === undefined || rawVal === null || rawVal === '') {
-        // 未提供该子项：若该组存在则用 0，组完全不存在则用默认价
         rmb[item.key] = found ? 0 : defaultGroup.rmb[item.key]
       } else {
         const n = Number(rawVal)
         if (!Number.isFinite(n) || n < 0 || n > 999999999999) {
-          return { container_fees: [], rmb_fee: 0, usd_fee: 0, declare_fee_usd: null, error: `${d.type} 的「${item.label}」金额必须是非负数字` }
+          return errRet(`${d.type} 的「${item.label}」金额必须是非负数字`)
         }
         rmb[item.key] = round2(n)
       }
@@ -192,7 +198,7 @@ export function buildServerFeeFields(
     if (rawU !== undefined && rawU !== null && rawU !== '') {
       const u = Number(rawU)
       if (!Number.isFinite(u) || u < 0 || u > 999999999999) {
-        return { container_fees: [], rmb_fee: 0, usd_fee: 0, declare_fee_usd: null, error: `${d.type} 的 USD 单价必须是非负数字` }
+        return errRet(`${d.type} 的 USD 单价必须是非负数字`)
       }
       usdUnit = u
     }
@@ -200,18 +206,30 @@ export function buildServerFeeFields(
     groups.push({ type: d.type, qty: d.qty, rmb, usd_unit: usdUnit })
   }
 
-  let declareFeeUsd: number | null = null
-  if (rawDeclareFeeUsd !== undefined && rawDeclareFeeUsd !== null && rawDeclareFeeUsd !== '') {
-    const df = Number(rawDeclareFeeUsd)
-    if (!Number.isFinite(df) || df < 0 || df > 999999999999) {
-      return { container_fees: [], rmb_fee: 0, usd_fee: 0, declare_fee_usd: null, error: '申报费（美元）必须是非负数字' }
-    }
-    declareFeeUsd = round2(df)
+  const parseUsdField = (raw: unknown, label: string): { val: number | null; err?: string } => {
+    if (raw === undefined || raw === null || raw === '') return { val: null }
+    const n = Number(raw)
+    if (!Number.isFinite(n) || n < 0 || n > 999999999999) return { val: null, err: `${label}必须是非负数字` }
+    return { val: round2(n) }
   }
+
+  const d1 = parseUsdField(rawDeclareFeeUsd, '申报费（美元）')
+  if (d1.err) return errRet(d1.err)
+  const d2 = parseUsdField(rawAmendDeclareFeeUsd, '改申报费（美元）')
+  if (d2.err) return errRet(d2.err)
+  const d3 = parseUsdField(rawOtherSurchargeUsd, '其他附加费（美元）')
+  if (d3.err) return errRet(d3.err)
 
   const rmbTotal = round2(groups.reduce((s, g) => s + RMB_FEE_ITEMS.reduce((a, item) => a + g.rmb[item.key], 0), 0))
   const usdSubtotals = groups.reduce((s, g) => s + g.usd_unit * g.qty, 0)
-  const usdTotal = round2(usdSubtotals + (declareFeeUsd || 0))
+  const usdTotal = round2(usdSubtotals + (d1.val || 0) + (d2.val || 0) + (d3.val || 0))
 
-  return { container_fees: groups, rmb_fee: rmbTotal, usd_fee: usdTotal, declare_fee_usd: declareFeeUsd }
+  return {
+    container_fees: groups,
+    rmb_fee: rmbTotal,
+    usd_fee: usdTotal,
+    declare_fee_usd: d1.val,
+    amend_declare_fee_usd: d2.val,
+    other_surcharge_usd: d3.val,
+  }
 }

@@ -105,8 +105,10 @@ export default function ShipmentsListPage() {
         ? [
             ...RMB_FEE_ITEMS.map(i => `${i.label}(元)`),
             'RMB费用合计',
-            'USD费用合计(含申报费)',
+            'USD费用合计(含附加费)',
             '申报费(美元)',
+            '改申报费(美元)',
+            '其他附加费(美元)',
           ]
         : []),
       ...(isSales ? ['支付状态', '收款状态'] : []),
@@ -146,6 +148,8 @@ export default function ShipmentsListPage() {
             feeSum.total || '',
             s.usd_fee ?? '',
             s.declare_fee_usd ?? '',
+            s.amend_declare_fee_usd ?? '',
+            s.other_surcharge_usd ?? '',
           ]
         : []
       const payRow: unknown[] = isSales

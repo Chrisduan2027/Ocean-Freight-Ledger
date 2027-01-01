@@ -56,6 +56,8 @@ export interface ShipmentRecord {
   rmb_fee?: number | null
   usd_fee?: number | null
   declare_fee_usd?: number | null
+  amend_declare_fee_usd?: number | null
+  other_surcharge_usd?: number | null
   container_types?: string[]
   container_details?: { type: string; qty: number }[] | null
   container_fees?: ContainerFeeGroup[] | null
@@ -116,6 +118,8 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
     payment_status: initial?.payment_status || 'unpaid',
     collect_status: initial?.collect_status || 'uncollected',
     declare_fee_usd: initial?.declare_fee_usd != null ? String(initial.declare_fee_usd) : '',
+    amend_declare_fee_usd: initial?.amend_declare_fee_usd != null ? String(initial.amend_declare_fee_usd) : '',
+    other_surcharge_usd: initial?.other_surcharge_usd != null ? String(initial.other_surcharge_usd) : '',
     remark: initial?.remark || '',
   })
 
@@ -195,7 +199,7 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
       manifest_qty: '', bl_qty: '', customs_declared: false, customs_qty: '1',
       is_stuffed: false, yard_address: '', is_factory_stuff: false, factory_address: '',
       doc_status: 'pending', payment_status: 'unpaid', collect_status: 'uncollected',
-      declare_fee_usd: '', remark: '',
+      declare_fee_usd: '', amend_declare_fee_usd: '', other_surcharge_usd: '', remark: '',
     })
     setDraftRestoredAt(null)
   }
@@ -211,7 +215,7 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
   const currentSnapshot = useMemo(
     () =>
       JSON.stringify({
-        form: role === 'sales' ? form : { ...form, payment_status: '', collect_status: '', declare_fee_usd: '' },
+        form: role === 'sales' ? form : { ...form, payment_status: '', collect_status: '', declare_fee_usd: '', amend_declare_fee_usd: '', other_surcharge_usd: '' },
         qtyMap,
         feeGroups: role === 'sales' ? feeGroups : [],
       }),
@@ -321,16 +325,14 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
     setFeeGroups(prev => prev.map(g => (g.type === type ? { ...g, rmb: defaultRmbForQty(type, qty) } : g)))
   }
 
-  const updateGroupRmb = (type: string, key: RmbKey, value: string) => {
-    const n = value === '' ? 0 : Number(value)
+  const updateGroupRmb = (type: string, key: RmbKey, n: number) => {
     setFeeGroups(prev =>
-      prev.map(g => (g.type === type ? { ...g, rmb: { ...g.rmb, [key]: Number.isFinite(n) ? n : 0 } } : g))
+      prev.map(g => (g.type === type ? { ...g, rmb: { ...g.rmb, [key]: Number.isFinite(n) && n >= 0 ? n : 0 } } : g))
     )
   }
 
-  const updateGroupUsdUnit = (type: string, value: string) => {
-    const n = value === '' ? 0 : Number(value)
-    setFeeGroups(prev => prev.map(g => (g.type === type ? { ...g, usd_unit: Number.isFinite(n) ? n : 0 } : g)))
+  const updateGroupUsdUnit = (type: string, n: number) => {
+    setFeeGroups(prev => prev.map(g => (g.type === type ? { ...g, usd_unit: Number.isFinite(n) && n >= 0 ? n : 0 } : g)))
   }
 
   const selectedTypes = CONTAINER_TYPES.filter(t => qtyMap[t] !== undefined)
@@ -338,8 +340,11 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
 
   const rmbTotal = useMemo(() => round2(feeGroups.reduce((s, g) => s + groupRmbSubtotal(g), 0)), [feeGroups])
   const declareUsdNum = Number(form.declare_fee_usd) || 0
+  const amendUsdNum = Number(form.amend_declare_fee_usd) || 0
+  const otherSurUsdNum = Number(form.other_surcharge_usd) || 0
+  const extraUsdTotal = round2(declareUsdNum + amendUsdNum + otherSurUsdNum)
   const usdDetailSum = useMemo(() => feeGroups.reduce((s, g) => s + (Number(g.usd_unit) || 0) * (Number(g.qty) || 0), 0), [feeGroups])
-  const usdTotal = useMemo(() => round2(usdDetailSum + declareUsdNum), [usdDetailSum, declareUsdNum])
+  const usdTotal = useMemo(() => round2(usdDetailSum + extraUsdTotal), [usdDetailSum, extraUsdTotal])
 
   const customerOptions = useMemo(() => {
     const opts = customers.filter(c => c.status === 'active')
@@ -409,6 +414,8 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
 
     if (role === 'sales') {
       body.declare_fee_usd = form.declare_fee_usd === '' ? null : Number(form.declare_fee_usd)
+      body.amend_declare_fee_usd = form.amend_declare_fee_usd === '' ? null : Number(form.amend_declare_fee_usd)
+      body.other_surcharge_usd = form.other_surcharge_usd === '' ? null : Number(form.other_surcharge_usd)
       body.container_fees = feeGroups.map(g => ({
         type: g.type,
         qty: Number(qtyMap[g.type]) || g.qty,
@@ -805,17 +812,36 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
               )}
             </div>
 
-            {/* 申报费（美元） */}
-            <div className="mb-5 max-w-sm">
+            {/* 申报费 / 改申报费 / 其他附加费（均为美元，手填，全部计入 USD 费用合计） */}
+            <div className="mb-5 grid grid-cols-1 sm:grid-cols-3 gap-4">
               <Field label="申报费（美元）">
                 <input
-                  type="number"
-                  min="0"
-                  step="0.01"
+                  type="text"
+                  inputMode="decimal"
                   value={form.declare_fee_usd}
-                  onChange={e => set('declare_fee_usd', e.target.value)}
+                  onChange={e => { const v = e.target.value; if (v === '' || /^\d*\.?\d*$/.test(v)) set('declare_fee_usd', v) }}
                   className="input-field"
-                  placeholder="如 35（计入下方 USD 费用合计）"
+                  placeholder="手填美元金额"
+                />
+              </Field>
+              <Field label="改申报费（美元）">
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={form.amend_declare_fee_usd}
+                  onChange={e => { const v = e.target.value; if (v === '' || /^\d*\.?\d*$/.test(v)) set('amend_declare_fee_usd', v) }}
+                  className="input-field"
+                  placeholder="手填美元金额"
+                />
+              </Field>
+              <Field label="其他附加费（美元）">
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={form.other_surcharge_usd}
+                  onChange={e => { const v = e.target.value; if (v === '' || /^\d*\.?\d*$/.test(v)) set('other_surcharge_usd', v) }}
+                  className="input-field"
+                  placeholder="手填美元金额"
                 />
               </Field>
             </div>
@@ -851,12 +877,9 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
                         {RMB_FEE_ITEMS.map(item => (
                           <div key={item.key}>
                             <label className="block text-xs text-gray-600 mb-1">{item.label}（元）</label>
-                            <input
-                              type="number"
-                              min="0"
-                              step="0.01"
+                            <MoneyInput
                               value={g.rmb[item.key as RmbKey]}
-                              onChange={e => updateGroupRmb(g.type, item.key as RmbKey, e.target.value)}
+                              onChange={n => updateGroupRmb(g.type, item.key as RmbKey, n)}
                               className="input-field text-sm py-1.5 bg-white"
                             />
                           </div>
@@ -866,14 +889,11 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
                       <div className="flex flex-wrap items-end gap-4 pt-2 border-t border-gray-200/70">
                         <div className="w-48">
                           <label className="block text-xs text-gray-600 mb-1">USD 单价（每柜，美元）</label>
-                          <input
-                            type="number"
-                            min="0"
-                            step="0.01"
+                          <MoneyInput
                             value={g.usd_unit}
-                            onChange={e => updateGroupUsdUnit(g.type, e.target.value)}
+                            onChange={n => updateGroupUsdUnit(g.type, n)}
                             className="input-field text-sm py-1.5 bg-white"
-                            placeholder="如 1200"
+                            placeholder="手填美元单价，如 1200"
                           />
                         </div>
                         <div className="text-sm text-gray-600 pb-2">
@@ -894,10 +914,10 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
                 <p className="text-xs text-gray-500 mt-1">等于各箱型 8 项 RMB 子费用之和</p>
               </div>
               <div className="rounded-xl bg-emerald-50 border border-emerald-100 p-4">
-                <p className="text-xs text-emerald-700 mb-1">USD 费用合计（自动汇总，含申报费）</p>
+                <p className="text-xs text-emerald-700 mb-1">USD 费用合计（自动汇总，含各项美元附加费）</p>
                 <p className="text-2xl font-bold text-emerald-800">${usdTotal.toLocaleString()}</p>
                 <p className="text-xs text-gray-500 mt-1">
-                  箱型 USD 明细 ${round2(usdDetailSum).toLocaleString()} + 申报费 ${declareUsdNum.toLocaleString()}
+                  箱型 USD ${round2(usdDetailSum).toLocaleString()} + 申报费 ${declareUsdNum.toLocaleString()} + 改申报费 ${amendUsdNum.toLocaleString()} + 其他附加费 ${otherSurUsdNum.toLocaleString()}
                 </p>
               </div>
             </div>
@@ -987,6 +1007,46 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
         </div>
       )}
     </>
+  )
+}
+
+/** 金额输入框：支持自由清空、输入小数点，不会把空值立即强制变回 0 */
+function MoneyInput({
+  value,
+  onChange,
+  className,
+  placeholder,
+}: {
+  value: number
+  onChange: (n: number) => void
+  className?: string
+  placeholder?: string
+}) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const shown = draft !== null ? draft : (value === 0 || value === undefined || value === null ? '' : String(value))
+
+  return (
+    <input
+      type="text"
+      inputMode="decimal"
+      value={shown}
+      placeholder={placeholder ?? '0'}
+      onFocus={e => {
+        const el = e.currentTarget
+        const s = value === 0 || value === undefined || value === null ? '' : String(value)
+        setDraft(s)
+        if (s !== '') requestAnimationFrame(() => { try { el.select() } catch {} })
+      }}
+      onChange={e => {
+        const v = e.target.value
+        if (v !== '' && !/^\d*\.?\d{0,4}$/.test(v)) return
+        setDraft(v)
+        const n = v === '' ? 0 : Number(v)
+        onChange(Number.isFinite(n) ? n : 0)
+      }}
+      onBlur={() => setDraft(null)}
+      className={className || 'input-field'}
+    />
   )
 }
 

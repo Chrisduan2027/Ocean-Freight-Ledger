@@ -5,7 +5,7 @@ import type { Role } from './constants'
 export const BASE_SHIPMENT_COLUMNS =
   'id, bl_number, ship_name, ship_owner, customer_id, entry_date, ship_date, destination, product_name, issue_type, load_type, operator, doc_status, container_types, container_details, customer_contact, manifest_qty, bl_qty, customs_declared, customs_qty, is_stuffed, yard_address, is_factory_stuff, factory_address, remark, created_at, updated_at'
 
-export const SALES_ONLY_COLUMNS = 'payment_status, collect_status, rmb_fee, usd_fee, declare_fee_usd, container_fees'
+export const SALES_ONLY_COLUMNS = 'payment_status, collect_status, rmb_fee, usd_fee, declare_fee_usd, amend_declare_fee_usd, other_surcharge_usd, container_fees'
 
 export function shipmentSelectForRole(role: Role): string {
   const base = `${BASE_SHIPMENT_COLUMNS}, customer:customers(id,name,status,contact)`
@@ -177,7 +177,12 @@ export function buildShipmentPayload(
   // 费用字段（仅业务员；由服务端根据箱型明细汇总计算，防篡改）
   if (role === 'sales') {
     const needCalcFees =
-      isCreate || body.container_fees !== undefined || body.container_details !== undefined || body.declare_fee_usd !== undefined
+      isCreate ||
+      body.container_fees !== undefined ||
+      body.container_details !== undefined ||
+      body.declare_fee_usd !== undefined ||
+      body.amend_declare_fee_usd !== undefined ||
+      body.other_surcharge_usd !== undefined
 
     if (needCalcFees) {
       const effectiveDetails =
@@ -206,13 +211,17 @@ export function buildShipmentPayload(
       }
 
       const declareRaw = body.declare_fee_usd !== undefined ? body.declare_fee_usd : existing?.declare_fee_usd
-      const feeRes = buildServerFeeFields(rawGroups, effectiveDetails, declareRaw)
+      const amendRaw = body.amend_declare_fee_usd !== undefined ? body.amend_declare_fee_usd : existing?.amend_declare_fee_usd
+      const otherSurRaw = body.other_surcharge_usd !== undefined ? body.other_surcharge_usd : existing?.other_surcharge_usd
+      const feeRes = buildServerFeeFields(rawGroups, effectiveDetails, declareRaw, amendRaw, otherSurRaw)
       if (feeRes.error) return { payload: {}, error: feeRes.error }
 
       payload.container_fees = feeRes.container_fees
       payload.rmb_fee = feeRes.rmb_fee
       payload.usd_fee = feeRes.usd_fee
       payload.declare_fee_usd = feeRes.declare_fee_usd
+      payload.amend_declare_fee_usd = feeRes.amend_declare_fee_usd
+      payload.other_surcharge_usd = feeRes.other_surcharge_usd
     }
   }
 
