@@ -2,10 +2,11 @@
 
 import { useState, useEffect, useMemo } from 'react'
 import Link from 'next/link'
-import { Plus, Search, Pencil } from 'lucide-react'
+import { Plus, Search, Pencil, Download, RotateCcw } from 'lucide-react'
 import AppHeader from '@/components/AppHeader'
 import { useAuth } from '@/components/AuthContext'
-import { STATUS_CONFIG, formatContainerSummary } from '@/lib/constants'
+import { STATUS_CONFIG, formatContainerSummary, containerTotalQty } from '@/lib/constants'
+import { downloadCsv, todayFilename } from '@/lib/export'
 import type { ShipmentRecord } from '@/components/ShipmentForm'
 
 export default function ShipmentsListPage() {
@@ -17,6 +18,8 @@ export default function ShipmentsListPage() {
   const [searchTerm, setSearchTerm] = useState('')
   const [docStatusFilter, setDocStatusFilter] = useState('all')
   const [customerFilter, setCustomerFilter] = useState('all')
+  const [shipFrom, setShipFrom] = useState('')
+  const [shipTo, setShipTo] = useState('')
 
   useEffect(() => {
     const fetchShipments = async () => {
@@ -45,6 +48,13 @@ export default function ShipmentsListPage() {
     return shipments.filter(s => {
       if (docStatusFilter !== 'all' && s.doc_status !== docStatusFilter) return false
       if (customerFilter !== 'all' && s.customer_id !== customerFilter) return false
+      // 船期范围筛选（闭区间，未填船期的记录不参与日期筛选）
+      if (shipFrom || shipTo) {
+        if (!s.ship_date) return false
+        const sd = s.ship_date.slice(0, 10)
+        if (shipFrom && sd < shipFrom) return false
+        if (shipTo && sd > shipTo) return false
+      }
       if (!kw) return true
       return (
         s.bl_number?.toLowerCase().includes(kw) ||
@@ -54,9 +64,57 @@ export default function ShipmentsListPage() {
         s.product_name?.toLowerCase().includes(kw)
       )
     })
-  }, [shipments, searchTerm, docStatusFilter, customerFilter])
+  }, [shipments, searchTerm, docStatusFilter, customerFilter, shipFrom, shipTo])
 
-  const colCount = isSales ? 14 : 10
+  const hasFilters = Boolean(searchTerm || docStatusFilter !== 'all' || customerFilter !== 'all' || shipFrom || shipTo)
+
+  const resetFilters = () => {
+    setSearchTerm('')
+    setDocStatusFilter('all')
+    setCustomerFilter('all')
+    setShipFrom('')
+    setShipTo('')
+  }
+
+  const handleExport = () => {
+    const label = (status: string | undefined, group: Record<string, { label: string }>) =>
+      (status && group[status]?.label) || status || ''
+
+    const headers = [
+      '提单号', '客户', '船名', '船东', '录入日期', '船期', '目的港', '品名',
+      '出单方式', '装载类型', '操作员', '单据状态', '货柜明细', '总箱数',
+      ...(isSales ? ['RMB费用', 'USD费用', '支付状态', '收款状态'] : []),
+      '备注',
+    ]
+
+    const rows = filteredShipments.map(s => [
+      s.bl_number,
+      s.customer?.name || '',
+      s.ship_name,
+      s.ship_owner || '',
+      (s.entry_date || '').slice(0, 10),
+      s.ship_date ? s.ship_date.slice(0, 10) : '',
+      s.destination || '',
+      s.product_name || '',
+      s.issue_type || '',
+      s.load_type || '',
+      s.operator || '',
+      label(s.doc_status, STATUS_CONFIG.doc),
+      formatContainerSummary(s) === '-' ? '' : formatContainerSummary(s),
+      containerTotalQty(s),
+      ...(isSales
+        ? [
+            s.rmb_fee != null ? s.rmb_fee : '',
+            s.usd_fee != null ? s.usd_fee : '',
+            label(s.payment_status || 'unpaid', STATUS_CONFIG.payment),
+            label(s.collect_status || 'uncollected', STATUS_CONFIG.collect),
+          ]
+        : []),
+      s.remark || '',
+    ])
+
+    downloadCsv(todayFilename('发货列表'), headers, rows)
+  }
 
   const badge = (status: string, map: Record<string, { label: string; class: string }>) => {
     const cfg = map[status]
@@ -64,39 +122,83 @@ export default function ShipmentsListPage() {
     return <span className={`inline-flex px-2 py-0.5 text-xs font-semibold rounded-full ${cfg.class}`}>{cfg.label}</span>
   }
 
+  const colCount = isSales ? 14 : 10
+
   return (
     <div className="min-h-screen bg-gray-50">
       <AppHeader title="发货列表" />
 
       <main className="max-w-7xl mx-auto px-4 py-6">
-        <div className="mb-5 flex flex-wrap items-center gap-3">
-          <div className="relative flex-1 min-w-[220px]">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-400" />
-            <input
-              type="text"
-              placeholder="搜索提单号、船名、客户、目的港、品名..."
-              value={searchTerm}
-              onChange={e => setSearchTerm(e.target.value)}
-              className="input-field pl-10"
-            />
+        {/* 筛选区 */}
+        <div className="card p-4 mb-5 space-y-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="relative flex-1 min-w-[220px]">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-400" />
+              <input
+                type="text"
+                placeholder="搜索提单号、船名、客户、目的港、品名..."
+                value={searchTerm}
+                onChange={e => setSearchTerm(e.target.value)}
+                className="input-field pl-10"
+              />
+            </div>
+            <select value={docStatusFilter} onChange={e => setDocStatusFilter(e.target.value)} className="input-field w-auto min-w-[130px]">
+              <option value="all">全部单据状态</option>
+              <option value="pending">待处理</option>
+              <option value="processing">处理中</option>
+              <option value="completed">已完成</option>
+              <option value="cancelled">已取消</option>
+            </select>
+            <select value={customerFilter} onChange={e => setCustomerFilter(e.target.value)} className="input-field w-auto min-w-[140px]">
+              <option value="all">全部客户</option>
+              {customerList.map(([id, name]) => (
+                <option key={id} value={id}>{name}</option>
+              ))}
+            </select>
+            {hasFilters && (
+              <button onClick={resetFilters} className="text-sm text-gray-600 hover:text-primary-600 flex items-center gap-1 px-2 py-2">
+                <RotateCcw className="w-4 h-4" />
+                清除筛选
+              </button>
+            )}
           </div>
-          <select value={docStatusFilter} onChange={e => setDocStatusFilter(e.target.value)} className="input-field w-auto min-w-[130px]">
-            <option value="all">全部单据状态</option>
-            <option value="pending">待处理</option>
-            <option value="processing">处理中</option>
-            <option value="completed">已完成</option>
-            <option value="cancelled">已取消</option>
-          </select>
-          <select value={customerFilter} onChange={e => setCustomerFilter(e.target.value)} className="input-field w-auto min-w-[140px]">
-            <option value="all">全部客户</option>
-            {customerList.map(([id, name]) => (
-              <option key={id} value={id}>{name}</option>
-            ))}
-          </select>
-          <Link href="/shipments/new" className="btn-primary flex items-center gap-2">
-            <Plus className="w-4 h-4" />
-            新建发货单
-          </Link>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-gray-100">
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <span className="text-gray-600 font-medium mr-1">船期范围</span>
+              <input
+                type="date"
+                value={shipFrom}
+                max={shipTo || undefined}
+                onChange={e => setShipFrom(e.target.value)}
+                className="input-field w-auto"
+                title="船期开始日期"
+              />
+              <span className="text-gray-400">至</span>
+              <input
+                type="date"
+                value={shipTo}
+                min={shipFrom || undefined}
+                onChange={e => setShipTo(e.target.value)}
+                className="input-field w-auto"
+                title="船期结束日期"
+              />
+              {(shipFrom || shipTo) && (
+                <span className="text-xs text-gray-400 ml-1">（未填船期的单据不计入）</span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button onClick={handleExport} className="btn-secondary flex items-center gap-2 text-sm" title="导出当前筛选结果">
+                <Download className="w-4 h-4" />
+                导出（{filteredShipments.length} 条）
+              </button>
+              <Link href="/shipments/new" className="btn-primary flex items-center gap-2 text-sm">
+                <Plus className="w-4 h-4" />
+                新建发货单
+              </Link>
+            </div>
+          </div>
         </div>
 
         <p className="text-xs text-gray-500 mb-3">
@@ -135,7 +237,7 @@ export default function ShipmentsListPage() {
                   {filteredShipments.length === 0 ? (
                     <tr>
                       <td colSpan={colCount} className="px-6 py-12 text-center text-gray-500">
-                        暂无发货记录，点击右上角「新建发货单」开始录入
+                        {shipments.length === 0 ? '暂无发货记录，点击「新建发货单」开始录入' : '没有符合当前筛选条件的发货记录'}
                       </td>
                     </tr>
                   ) : (

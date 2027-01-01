@@ -1,10 +1,11 @@
 'use client'
 
 import { useState, useEffect, useCallback } from 'react'
-import { Plus, Search, Phone, Mail, MapPin, Pencil, Ban, CheckCircle } from 'lucide-react'
+import { Plus, Search, Phone, Mail, MapPin, Pencil, Ban, CheckCircle, Download } from 'lucide-react'
 import AppHeader from '@/components/AppHeader'
 import CustomerModal, { type Customer } from '@/components/CustomerModal'
 import { STATUS_CONFIG } from '@/lib/constants'
+import { downloadCsv, todayFilename } from '@/lib/export'
 
 export default function CustomersPage() {
   const [customers, setCustomers] = useState<Customer[]>([])
@@ -56,6 +57,19 @@ export default function CustomersPage() {
     return matchStatus && matchKw
   })
 
+  const handleExport = () => {
+    const headers = ['客户名称', '联系人', '电话', '邮箱', '地址', '状态']
+    const rows = filteredCustomers.map(c => [
+      c.name,
+      c.contact || '',
+      c.phone || '',
+      c.email || '',
+      c.address || '',
+      c.status === 'active' ? '启用' : '停用',
+    ])
+    downloadCsv(todayFilename('客户列表'), headers, rows)
+  }
+
   return (
     <div className="min-h-screen bg-gray-50">
       <AppHeader title="客户管理" />
@@ -89,16 +103,22 @@ export default function CustomersPage() {
               ))}
             </div>
           </div>
-          <button
-            onClick={() => {
-              setEditing(null)
-              setModalOpen(true)
-            }}
-            className="btn-primary flex items-center gap-2"
-          >
-            <Plus className="w-4 h-4" />
-            新增客户
-          </button>
+          <div className="flex items-center gap-2">
+            <button onClick={handleExport} className="btn-secondary flex items-center gap-2 text-sm" title="导出当前筛选结果">
+              <Download className="w-4 h-4" />
+              导出（{filteredCustomers.length} 家）
+            </button>
+            <button
+              onClick={() => {
+                setEditing(null)
+                setModalOpen(true)
+              }}
+              className="btn-primary flex items-center gap-2"
+            >
+              <Plus className="w-4 h-4" />
+              新增客户
+            </button>
+          </div>
         </div>
 
         {isLoading ? (
