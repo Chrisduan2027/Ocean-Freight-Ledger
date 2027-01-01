@@ -31,6 +31,10 @@ export default function ChangePasswordModal({ open, onClose }: { open: boolean; 
       const data = await res.json()
       if (!res.ok) {
         setError(data.error || '修改失败')
+      } else if (data.reLogin) {
+        alert('密码修改成功，请使用新密码重新登录')
+        onClose()
+        window.location.href = '/login'
       } else {
         alert('密码修改成功')
         setCurrentPassword('')
