@@ -38,6 +38,7 @@ export default function ShipmentsListPage() {
   const [customerFilter, setCustomerFilter] = useState('all')
   const [shipFrom, setShipFrom] = useState('')
   const [shipTo, setShipTo] = useState('')
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
 
   useEffect(() => {
     const fetchShipments = async () => {
@@ -85,6 +86,11 @@ export default function ShipmentsListPage() {
     })
   }, [shipments, searchTerm, docStatusFilter, feeStatusFilter, customerFilter, shipFrom, shipTo, isSales])
 
+  // 第 35 条：筛选条件变化时自动清空勾选，避免误导出未显示的单据
+  useEffect(() => {
+    setSelectedIds(new Set())
+  }, [searchTerm, docStatusFilter, feeStatusFilter, customerFilter, shipFrom, shipTo])
+
   const hasFilters = Boolean(searchTerm || docStatusFilter !== 'all' || (isSales && feeStatusFilter !== 'all') || customerFilter !== 'all' || shipFrom || shipTo)
 
   const resetFilters = () => {
@@ -96,7 +102,7 @@ export default function ShipmentsListPage() {
     setShipTo('')
   }
 
-  const handleExport = () => {
+  const exportList = (listToExport: ShipmentRecord[]) => {
     const label = (status: string | undefined, group: Record<string, { label: string }>) =>
       (status && group[status]?.label) || status || ''
     const yn = (v?: boolean) => (v ? '是' : '否')
@@ -130,7 +136,7 @@ export default function ShipmentsListPage() {
       '备注',
     ]
 
-    const rows = filteredShipments.map(s => {
+    const rows = listToExport.map(s => {
       const feeSum = summarizeRmbItems(s)
       const profit = computeProfit(s)
       const baseRow: unknown[] = [
@@ -189,13 +195,40 @@ export default function ShipmentsListPage() {
     downloadCsv(todayFilename('发货列表'), headers, rows)
   }
 
+  const selectedFilteredCount = useMemo(
+    () => filteredShipments.filter(s => selectedIds.has(s.id)).length,
+    [filteredShipments, selectedIds]
+  )
+  const allFilteredSelected = filteredShipments.length > 0 && selectedFilteredCount === filteredShipments.length
+
+  const toggleSelectOne = (id: string) => {
+    setSelectedIds(prev => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  const toggleSelectAllFiltered = () => {
+    setSelectedIds(prev => {
+      const next = new Set(prev)
+      if (allFilteredSelected) {
+        for (const s of filteredShipments) next.delete(s.id)
+      } else {
+        for (const s of filteredShipments) next.add(s.id)
+      }
+      return next
+    })
+  }
+
   const badge = (status: string, map: Record<string, { label: string; class: string }>) => {
     const cfg = map[status]
     if (!cfg) return <span className="text-xs text-gray-500">{status || '-'}</span>
     return <span className={`inline-flex px-2 py-0.5 text-xs font-semibold rounded-full ${cfg.class}`}>{cfg.label}</span>
   }
 
-  const colCount = isSales ? 15 : 12
+  const colCount = isSales ? 16 : 13
 
   return (
     <div className="min-h-screen bg-gray-50">
@@ -251,10 +284,22 @@ export default function ShipmentsListPage() {
               {(shipFrom || shipTo) && <span className="text-xs text-gray-400 ml-1">（未填船期的单据不计入）</span>}
             </div>
 
-            <div className="flex items-center gap-2">
-              <button onClick={handleExport} className="btn-secondary flex items-center gap-2 text-sm" title="导出当前筛选结果">
+            <div className="flex flex-wrap items-center gap-2">
+              {selectedIds.size > 0 && (
+                <span className="text-xs text-gray-600 mr-1">已勾选 <b className="text-primary-700">{selectedIds.size}</b> 条</span>
+              )}
+              <button
+                onClick={() => exportList(filteredShipments.filter(s => selectedIds.has(s.id)))}
+                disabled={selectedIds.size === 0}
+                className="btn-secondary flex items-center gap-1.5 text-sm"
+                title={selectedIds.size === 0 ? '请先勾选要导出的单据' : '只导出当前勾选的提单'}
+              >
                 <Download className="w-4 h-4" />
-                导出（{filteredShipments.length} 条）
+                导出勾选（{selectedIds.size}）
+              </button>
+              <button onClick={() => exportList(filteredShipments)} className="btn-secondary flex items-center gap-1.5 text-sm" title="导出当前筛选出的全部结果">
+                <Download className="w-4 h-4" />
+                导出筛选（{filteredShipments.length}）
               </button>
               <Link href="/shipments/new" className="btn-primary flex items-center gap-2 text-sm">
                 <Plus className="w-4 h-4" />
@@ -265,7 +310,7 @@ export default function ShipmentsListPage() {
         </div>
 
         <p className="text-xs text-gray-500 mb-3">
-          共 {filteredShipments.length} 条记录 · 完整字段请点击「编辑」查看；导出 CSV 包含全部字段
+          共 {filteredShipments.length} 条记录 · 可勾选左侧方框后点「导出勾选」导出指定提单 · 完整字段请点击「编辑」查看
         </p>
 
         <div className="card overflow-hidden">
@@ -276,6 +321,15 @@ export default function ShipmentsListPage() {
               <table className="w-full text-left">
                 <thead className="bg-gray-50 border-b border-gray-200">
                   <tr>
+                    <Th>
+                      <input
+                        type="checkbox"
+                        checked={allFilteredSelected}
+                        onChange={toggleSelectAllFiltered}
+                        className="w-4 h-4 accent-primary-600 cursor-pointer"
+                        title="全选当前筛选结果"
+                      />
+                    </Th>
                     <Th>提单号</Th>
                     <Th>客户</Th>
                     <Th>客户联系人</Th>
@@ -306,7 +360,15 @@ export default function ShipmentsListPage() {
                     </tr>
                   ) : (
                     filteredShipments.map(s => (
-                      <tr key={s.id} className="hover:bg-gray-50">
+                      <tr key={s.id} className={`hover:bg-gray-50 ${selectedIds.has(s.id) ? 'bg-primary-50/40' : ''}`}>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <input
+                            type="checkbox"
+                            checked={selectedIds.has(s.id)}
+                            onChange={() => toggleSelectOne(s.id)}
+                            className="w-4 h-4 accent-primary-600 cursor-pointer"
+                          />
+                        </td>
                         <td className="px-4 py-3 whitespace-nowrap text-sm font-medium text-primary-700">
                           <Link href={`/shipments/${s.id}/edit`} className="hover:underline">{s.bl_number}</Link>
                         </td>
