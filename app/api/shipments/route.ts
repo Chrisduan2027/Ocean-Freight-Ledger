@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { requireAuth } from '@/lib/auth'
 import { getAdminClient } from '@/lib/supabase'
 import { buildShipmentPayload, shipmentSelectForRole } from '@/lib/shipments'
+import { attachProfit } from '@/lib/profit'
 
 export async function GET() {
   const { ctx, error } = await requireAuth()
@@ -14,7 +15,8 @@ export async function GET() {
     .order('created_at', { ascending: false })
 
   if (dbError) return NextResponse.json({ error: dbError.message }, { status: 500 })
-  return NextResponse.json(data || [])
+  const rows = (data || []).map(r => (ctx.role === 'sales' ? attachProfit(r) : r))
+  return NextResponse.json(rows)
 }
 
 export async function POST(request: Request) {
@@ -47,5 +49,5 @@ export async function POST(request: Request) {
       : dbError.message
     return NextResponse.json({ error: msg }, { status: 400 })
   }
-  return NextResponse.json(data, { status: 201 })
+  return NextResponse.json(ctx.role === 'sales' ? attachProfit(data) : data, { status: 201 })
 }

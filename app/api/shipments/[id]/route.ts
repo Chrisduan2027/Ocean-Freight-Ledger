@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { requireAuth } from '@/lib/auth'
 import { getAdminClient } from '@/lib/supabase'
 import { buildShipmentPayload, shipmentSelectForRole } from '@/lib/shipments'
+import { attachProfit } from '@/lib/profit'
 
 export async function GET(_request: Request, { params }: { params: { id: string } }) {
   const { ctx, error } = await requireAuth()
@@ -16,7 +17,7 @@ export async function GET(_request: Request, { params }: { params: { id: string 
 
   if (dbError) return NextResponse.json({ error: dbError.message }, { status: 500 })
   if (!data) return NextResponse.json({ error: '发货单不存在' }, { status: 404 })
-  return NextResponse.json(data)
+  return NextResponse.json(ctx.role === 'sales' ? attachProfit(data) : data)
 }
 
 export async function PATCH(request: Request, { params }: { params: { id: string } }) {
@@ -56,7 +57,7 @@ export async function PATCH(request: Request, { params }: { params: { id: string
     return NextResponse.json({ error: msg }, { status: 400 })
   }
   if (!data) return NextResponse.json({ error: '保存失败' }, { status: 500 })
-  return NextResponse.json(data)
+  return NextResponse.json(ctx.role === 'sales' ? attachProfit(data) : data)
 }
 
 // 按需求：不提供删除接口，所有单据通过单据状态（含“已取消”）管理

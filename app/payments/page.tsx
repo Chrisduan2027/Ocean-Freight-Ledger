@@ -7,6 +7,7 @@ import AppHeader from '@/components/AppHeader'
 import { useAuth } from '@/components/AuthContext'
 import PaymentFields, { paymentStateFromRecord, type PaymentFormValues } from '@/components/PaymentFields'
 import { STATUS_CONFIG } from '@/lib/constants'
+import { computeProfit, formatProfitText } from '@/lib/profit'
 
 interface PaymentRow {
   id: string
@@ -19,6 +20,10 @@ interface PaymentRow {
   doc_status: string
   payment_status: string
   fee_status: string
+  rmb_fee?: number | null
+  usd_fee?: number | null
+  rmb_profit?: number | null
+  usd_profit?: number | null
   pay_rmb_total?: number | null
   pay_usd_total?: number | null
   pay_rmb_other?: number | null
@@ -239,6 +244,8 @@ export default function PaymentsPage() {
                     <Th>付款状态</Th>
                     <Th>人民币总价</Th>
                     <Th>美元总价</Th>
+                    <Th>人民币利润</Th>
+                    <Th>美元利润</Th>
                     <Th>付款备注</Th>
                     <Th>操作</Th>
                   </tr>
@@ -246,7 +253,7 @@ export default function PaymentsPage() {
                 <tbody className="divide-y divide-gray-100">
                   {filtered.length === 0 ? (
                     <tr>
-                      <td colSpan={10} className="px-6 py-12 text-center text-gray-500">没有符合条件的单据</td>
+                      <td colSpan={12} className="px-6 py-12 text-center text-gray-500">没有符合条件的单据</td>
                     </tr>
                   ) : (
                     filtered.map(r => (
@@ -264,6 +271,12 @@ export default function PaymentsPage() {
                         </td>
                         <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-700">
                           {r.pay_usd_total != null ? `$${Number(r.pay_usd_total).toLocaleString()}` : '-'}
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap text-sm font-semibold">
+                          {profitText(computeProfit(r).rmb_profit, '¥')}
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap text-sm font-semibold">
+                          {profitText(computeProfit(r).usd_profit, '$')}
                         </td>
                         <td className="px-4 py-3 text-sm text-gray-600 max-w-[200px] truncate" title={r.pay_remark || ''}>{r.pay_remark || '-'}</td>
                         <td className="px-4 py-3 whitespace-nowrap">
@@ -322,6 +335,9 @@ export default function PaymentsPage() {
                 values={payForm}
                 onChange={(key, value) => setPayForm(prev => ({ ...prev, [key]: value }))}
                 disabled={editing.doc_status === 'cancelled'}
+                showProfit
+                rmbFee={editing.rmb_fee}
+                usdFee={editing.usd_fee}
               />
 
               <div className="mt-6 pt-4 border-t border-gray-100 flex justify-end gap-3">
@@ -341,6 +357,12 @@ export default function PaymentsPage() {
       )}
     </div>
   )
+}
+
+function profitText(value: number | null, currency: string) {
+  if (value === null) return <span className="text-gray-400 font-normal" title="付款金额未填写，暂不计算利润">-</span>
+  const cls = value < 0 ? 'text-red-600' : value > 0 ? 'text-emerald-700' : 'text-gray-800'
+  return <span className={cls}>{currency}{formatProfitText(value)}</span>
 }
 
 function Th({ children }: { children: React.ReactNode }) {

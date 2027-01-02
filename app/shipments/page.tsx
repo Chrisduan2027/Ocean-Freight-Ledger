@@ -8,6 +8,7 @@ import { useAuth } from '@/components/AuthContext'
 import { STATUS_CONFIG, formatContainerSummary, containerTotalQty } from '@/lib/constants'
 import { downloadCsv, todayFilename } from '@/lib/export'
 import { RMB_FEE_ITEMS, summarizeRmbItems } from '@/lib/fees'
+import { computeProfit } from '@/lib/profit'
 import type { ShipmentRecord } from '@/components/ShipmentForm'
 
 function LogisticsTags({ s }: { s: ShipmentRecord }) {
@@ -122,6 +123,8 @@ export default function ShipmentsListPage() {
             '付款-美元其他',
             '付款备注',
             '付款详细备注',
+            '人民币利润',
+            '美元利润',
           ]
         : []),
       '备注',
@@ -129,6 +132,7 @@ export default function ShipmentsListPage() {
 
     const rows = filteredShipments.map(s => {
       const feeSum = summarizeRmbItems(s)
+      const profit = computeProfit(s)
       const baseRow: unknown[] = [
         s.bl_number,
         s.customer?.name || '',
@@ -175,6 +179,8 @@ export default function ShipmentsListPage() {
             s.pay_usd_other ?? '',
             s.pay_remark || '',
             s.pay_detail_remark || '',
+            profit.rmb_profit === null ? '' : profit.rmb_profit,
+            profit.usd_profit === null ? '' : profit.usd_profit,
           ]
         : []
       return [...baseRow, ...feeRow, ...payRow, s.remark || '']

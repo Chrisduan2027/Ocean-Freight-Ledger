@@ -459,12 +459,12 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
 
   const selectedCustomerObj = useMemo(() => customers.find(c => c.id === form.customer_id), [customers, form.customer_id])
 
-  // 保存函数：action='save' 保存修改；action='submit' 提交（完成）
-  const doSave = async (action: 'save' | 'submit'): Promise<ShipmentRecord | null> => {
+  // 保存函数：'save'=业务保存修改；'submit'=提交业务数据（完成）；'finance'=提交财务数据（不改单据状态）
+  const doSave = async (action: 'save' | 'submit' | 'finance'): Promise<ShipmentRecord | null> => {
     setError('')
     setSaveMessage('')
 
-    if (basicEditable) {
+    if (action !== 'finance' && basicEditable) {
       if (!form.bl_number.trim()) {
         setError('提单号不能为空')
         return null
@@ -501,11 +501,11 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
 
     const body: Record<string, unknown> = {
       status_action: action,
-      unlock_basic: isEdit ? maintenanceMode : true,
+      unlock_basic: isEdit ? maintenanceMode : action !== 'finance',
     }
-    if (manualDocStatus) body.manual_doc_status = manualDocStatus
+    if (action !== 'finance' && manualDocStatus) body.manual_doc_status = manualDocStatus
 
-    if (basicEditable) {
+    if (action !== 'finance' && basicEditable) {
       const details = selectedTypes
         .map(t => ({ type: t, qty: Number(qtyMap[t]) }))
         .sort((a, b) => (CONTAINER_TYPES as readonly string[]).indexOf(a.type) - (CONTAINER_TYPES as readonly string[]).indexOf(b.type))
@@ -569,41 +569,78 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
 
       // 用服务端返回的数据同步本地状态（确保合计、状态完全一致）
       const savedRec = data as ShipmentRecord
-      const nextForm = makeFormState(savedRec)
+      const nextForm =
+        action === 'finance'
+          ? {
+              ...form,
+              fee_status: savedRec.fee_status || form.fee_status,
+              collect_status: savedRec.collect_status || form.collect_status,
+              declare_fee_usd: savedRec.declare_fee_usd != null ? String(savedRec.declare_fee_usd) : '',
+              amend_declare_fee_usd: savedRec.amend_declare_fee_usd != null ? String(savedRec.amend_declare_fee_usd) : '',
+              other_surcharge_usd: savedRec.other_surcharge_usd != null ? String(savedRec.other_surcharge_usd) : '',
+            }
+          : makeFormState(savedRec)
       if (!isSales) {
         nextForm.collect_status = form.collect_status
         nextForm.declare_fee_usd = form.declare_fee_usd
         nextForm.amend_declare_fee_usd = form.amend_declare_fee_usd
         nextForm.other_surcharge_usd = form.other_surcharge_usd
       }
-      const nextQtyMap = initialQtyMap(savedRec)
+      const nextQtyMap = action === 'finance' ? qtyMap : initialQtyMap(savedRec)
       const nextFeeGroups =
         isSales && Array.isArray(savedRec.container_fees) && savedRec.container_fees.length > 0
           ? syncFeeGroups(mapToDetails(nextQtyMap), savedRec.container_fees)
           : feeGroups
       const nextPayForm = isSales ? paymentStateFromRecord(savedRec) : payForm
       const nextMaintenance =
-        action === 'save'
-          ? role === 'sales'
-            ? savedRec.doc_status === 'completed'
-              ? false
-              : savedRec.doc_status === 'cancelled'
+        action === 'finance'
+          ? maintenanceMode
+          : action === 'save'
+            ? role === 'sales'
+              ? savedRec.doc_status === 'completed'
                 ? false
-                : maintenanceMode
-            : savedRec.doc_status === 'processing' || savedRec.doc_status === 'pending'
-          : maintenanceMode
+                : savedRec.doc_status === 'cancelled'
+                  ? false
+                  : maintenanceMode
+              : savedRec.doc_status === 'processing' || savedRec.doc_status === 'pending'
+            : maintenanceMode
 
-      baselineRef.current = buildSnapshot(nextForm, nextQtyMap, nextFeeGroups, nextPayForm, role)
+      // baseline 更新：纯财务保存时只更新财务部分的基线，保留页面上未保存的基础改动（不清空也不误标为已保存）
+      let baselineForm = nextForm
+      let baselineQty = nextQtyMap
+      if (action === 'finance' && baselineRef.current) {
+        try {
+          const prevBase = JSON.parse(baselineRef.current)
+          if (prevBase && prevBase.form) {
+            const financeKeys = ['fee_status', 'collect_status', 'declare_fee_usd', 'amend_declare_fee_usd', 'other_surcharge_usd']
+            baselineForm = { ...nextForm }
+            for (const k of Object.keys(nextForm)) {
+              if (!financeKeys.includes(k) && k in prevBase.form) {
+                ;(baselineForm as Record<string, unknown>)[k] = prevBase.form[k]
+              }
+            }
+            if (prevBase.qtyMap) baselineQty = prevBase.qtyMap
+          }
+        } catch {
+          // ignore parse failure, fallback to nextForm
+        }
+      }
+
+      baselineRef.current = buildSnapshot(baselineForm, baselineQty, nextFeeGroups, nextPayForm, role)
       setForm(nextForm)
       setQtyMap(nextQtyMap)
       setFeeGroups(nextFeeGroups)
       setPayForm(nextPayForm)
       setServerDocStatus(savedRec.doc_status)
-      setManualDocStatus(null)
+      if (action !== 'finance') setManualDocStatus(null)
       setMaintenanceMode(nextMaintenance)
       savedRef.current = false
       clearDraft()
-      setSaveMessage(`已保存成功！当前单据状态：${STATUS_CONFIG.doc[savedRec.doc_status as keyof typeof STATUS_CONFIG.doc]?.label || savedRec.doc_status}`)
+      setSaveMessage(
+        action === 'finance'
+          ? `财务数据已保存！单据状态保持「${STATUS_CONFIG.doc[savedRec.doc_status as keyof typeof STATUS_CONFIG.doc]?.label || savedRec.doc_status}」未变`
+          : `已保存成功！当前单据状态：${STATUS_CONFIG.doc[savedRec.doc_status as keyof typeof STATUS_CONFIG.doc]?.label || savedRec.doc_status}`
+      )
       return savedRec
     } catch {
       setSubmitting(false)
@@ -634,6 +671,10 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
     router.refresh()
   }
 
+  const handleSubmitFinance = async () => {
+    await doSave('finance')
+  }
+
   const requestLeave = (href: string) => {
     if (isDirty) {
       leaveTargetRef.current = href
@@ -648,7 +689,7 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
     const target = leaveTarget || '/shipments'
     setLeaveTarget(null)
     leaveTargetRef.current = null
-    const data = await doSave('save')
+    const data = await doSave(isSales && !basicEditable ? 'finance' : 'save')
     if (data) {
       savedRef.current = true
       clearDraft()
@@ -675,11 +716,22 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
     return <div className="card p-12 text-center text-gray-500">加载用户信息...</div>
   }
 
+  const showBusinessGroup = !isEdit || basicEditable || manualDocStatus !== null
+  const showFinanceGroup = isSales && isEdit && financeEditable
+
   const docLabel = (v: string) => STATUS_CONFIG.doc[v as keyof typeof STATUS_CONFIG.doc]?.label || v
 
   return (
     <>
-      <form onSubmit={e => { e.preventDefault(); if (!submitting) handleSaveOnly() }} className="card p-6 sm:p-8">
+      <form
+        onSubmit={e => {
+          e.preventDefault()
+          if (submitting) return
+          if (!showBusinessGroup && showFinanceGroup) handleSubmitFinance()
+          else handleSaveOnly()
+        }}
+        className="card p-6 sm:p-8"
+      >
         {draftRestoredAt && !isEdit && (
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2 bg-blue-50 border border-blue-200 text-blue-800 rounded-lg px-3 py-2 text-sm">
             <span>已恢复上次未提交的草稿（本机保存于 {draftRestoredAt}）</span>
@@ -742,7 +794,7 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
               <span>
                 {isSales
                   ? serverDocStatus === 'completed'
-                    ? '「完成」单据：基础信息只读，可直接修改下方财务与付款信息（保存修改后仍保持「完成」）。如需改基础信息，请解锁维护。'
+                    ? '「完成」单据：基础信息只读，可直接修改下方财务与付款信息，点绿色「提交财务数据」保存（不会改变单据状态）。如需改基础信息请解锁维护。'
                     : '非「完成」单据：业务员默认只读。如需协助维护，请解锁基础信息后再修改。'
                   : '当前单据基础信息已锁定。如需修改基础信息，请解锁维护或将单据状态切换为「处理中」。'}
               </span>
@@ -760,7 +812,7 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
 
         {isEdit && maintenanceMode && (
           <div className="mb-5 text-xs bg-amber-50 text-amber-900 border border-amber-200 rounded-lg px-4 py-2.5">
-            当前处于「维护模式」：基础信息已解锁可改。点「保存修改」保存为<strong>处理中</strong>并留在本页；点「提交」保存并设为<strong>完成</strong>后返回列表。
+            当前处于「维护模式」：基础信息已解锁可改。「保存修改 / 提交业务数据」会改单据状态；右侧「提交财务数据」只保存财务与付款信息，<strong>不改变单据状态</strong>。
           </div>
         )}
 
@@ -1055,7 +1107,7 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
 
             {!financeEditable && (
               <p className="mb-4 text-xs bg-gray-100 text-gray-600 rounded-lg px-3 py-2">
-                当前状态下财务信息为只读（点上方「保存修改」不会改动原费用）；如需修改费用请点击「维护基础信息」解锁。
+                当前状态下财务信息为只读；如需修改费用请点击上方「维护基础信息」解锁。
               </p>
             )}
 
@@ -1209,7 +1261,7 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
               <h3 className="text-sm font-semibold text-gray-700">付款信息（仅业务员可见，与「付款管理」同步）</h3>
               <span className="text-xs text-gray-400">保存后同步更新发货列表「付款状态」</span>
             </div>
-            <PaymentFields blNumber={form.bl_number} values={payForm} onChange={setPay} disabled={!financeEditable} />
+            <PaymentFields blNumber={form.bl_number} values={payForm} onChange={setPay} disabled={!financeEditable} showProfit rmbFee={rmbTotal} usdFee={usdTotal} />
           </div>
         )}
 
@@ -1219,30 +1271,58 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
           </Field>
         </div>
 
-        <div className="mt-8 flex flex-wrap justify-end items-center gap-3 pt-4 border-t border-gray-100">
-          <button type="button" onClick={() => requestLeave('/shipments')} disabled={submitting} className="btn-secondary px-6">
-            返回/取消
-          </button>
-          <button
-            type="button"
-            onClick={handleSaveOnly}
-            disabled={submitting}
-            className="btn-secondary px-6 border border-primary-300 !bg-white !text-primary-700 hover:!bg-primary-50 flex items-center gap-2"
-            title="保存当前修改（默认状态：处理中；手动改过状态下拉则按手动状态保存）"
-          >
-            <Save className="w-4 h-4" />
-            {submitting ? '处理中...' : '保存修改'}
-          </button>
-          <button
-            type="button"
-            onClick={handleSubmitComplete}
-            disabled={submitting}
-            className="btn-primary px-8 flex items-center gap-2"
-            title="保存全部修改并将单据状态设为「完成」，返回发货列表"
-          >
-            <CheckCircle className="w-4 h-4" />
-            {submitting ? '提交中...' : '提交'}
-          </button>
+        <div className="mt-8 flex flex-wrap justify-end items-stretch gap-3 pt-4 border-t border-gray-100">
+          <div className="flex items-center">
+            <button type="button" onClick={() => requestLeave('/shipments')} disabled={submitting} className="btn-secondary px-6">
+              返回/取消
+            </button>
+          </div>
+
+          {showBusinessGroup && (
+            <div className="flex flex-wrap items-center gap-2 bg-blue-50/70 border border-blue-100 rounded-lg px-3 py-2">
+              <span className="text-xs font-semibold text-blue-700 px-1">业务数据</span>
+              <button
+                type="button"
+                onClick={handleSaveOnly}
+                disabled={submitting}
+                className="btn-secondary px-4 border border-primary-300 !bg-white !text-primary-700 hover:!bg-primary-50 flex items-center gap-1.5 text-sm"
+                title="业务保存（默认状态：处理中；手动改过状态下拉则按手动状态保存），留在当前页"
+              >
+                <Save className="w-4 h-4" />
+                {submitting ? '处理中...' : '保存修改'}
+              </button>
+              <button
+                type="button"
+                onClick={handleSubmitComplete}
+                disabled={submitting}
+                className="btn-primary px-5 flex items-center gap-1.5 text-sm"
+                title="业务数据提交：保存后单据状态设为「完成」，返回发货列表"
+              >
+                <CheckCircle className="w-4 h-4" />
+                {submitting ? '提交中...' : '提交业务数据'}
+              </button>
+            </div>
+          )}
+
+          {showFinanceGroup && (
+            <div className="flex flex-wrap items-center gap-2 bg-emerald-50/80 border border-emerald-100 rounded-lg px-3 py-2">
+              <span className="text-xs font-semibold text-emerald-700 px-1">财务数据</span>
+              <button
+                type="button"
+                onClick={handleSubmitFinance}
+                disabled={submitting}
+                className="bg-emerald-600 text-white hover:bg-emerald-700 rounded-lg px-6 py-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2 font-medium"
+                title="财务数据提交：只保存费用、收付款状态与付款信息，绝不改变单据状态，保存后留在当前页"
+              >
+                <Save className="w-4 h-4" />
+                {submitting ? '保存中...' : '提交财务数据'}
+              </button>
+            </div>
+          )}
+
+          {!showBusinessGroup && !showFinanceGroup && (
+            <span className="text-xs text-gray-500 self-center">当前单据为只读状态，如需修改请先点击上方「维护基础信息」解锁。</span>
+          )}
         </div>
       </form>
 

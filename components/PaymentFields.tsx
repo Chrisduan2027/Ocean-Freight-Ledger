@@ -2,6 +2,7 @@
 
 import { PAYMENT_STATUS, STATUS_CONFIG } from '@/lib/constants'
 import { round2 } from '@/lib/fees'
+import { computeProfit, formatProfitText } from '@/lib/profit'
 
 export interface PaymentFormValues {
   payment_status: string
@@ -32,14 +33,21 @@ export default function PaymentFields({
   values,
   onChange,
   disabled = false,
+  showProfit = false,
+  rmbFee,
+  usdFee,
 }: {
   blNumber: string
   values: PaymentFormValues
   onChange: (key: keyof PaymentFormValues, value: string) => void
   disabled?: boolean
+  showProfit?: boolean
+  rmbFee?: number | string | null
+  usdFee?: number | string | null
 }) {
   const rmbRef = round2((Number(values.pay_rmb_total) || 0) + (Number(values.pay_rmb_other) || 0))
   const usdRef = round2((Number(values.pay_usd_total) || 0) + (Number(values.pay_usd_other) || 0))
+  const profit = computeProfit({ rmb_fee: rmbFee, usd_fee: usdFee, ...values })
 
   return (
     <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
@@ -92,6 +100,23 @@ export default function PaymentFields({
         <span className="text-xs text-gray-400 w-full">仅作核对展示，不会改动上方「费用明细与合计」里的费用合计</span>
       </div>
 
+      {showProfit && (
+        <div className="md:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <ProfitCard
+            title="人民币利润"
+            currency="¥"
+            value={profit.rmb_profit}
+            formula={`提单 RMB 合计 ¥${Number(rmbFee || 0).toLocaleString()} − 付款人民币合计（总价+其他）`}
+          />
+          <ProfitCard
+            title="美元利润"
+            currency="$"
+            value={profit.usd_profit}
+            formula={`提单 USD 合计 $${Number(usdFee || 0).toLocaleString()} − 付款美元合计（总价+其他）`}
+          />
+        </div>
+      )}
+
       <div>
         <label className="block text-sm font-medium text-gray-700 mb-2">备注（付款备注）</label>
         <input
@@ -114,6 +139,23 @@ export default function PaymentFields({
           placeholder="付款明细、水单说明、特殊约定等详细备注"
         />
       </div>
+    </div>
+  )
+}
+
+function ProfitCard({ title, currency, value, formula }: { title: string; currency: string; value: number | null; formula: string }) {
+  const valClass = value === null ? 'text-gray-400' : value < 0 ? 'text-red-600' : value > 0 ? 'text-emerald-700' : 'text-gray-800'
+  return (
+    <div className="rounded-lg bg-emerald-50/60 border border-emerald-100 px-4 py-3">
+      <div className="flex items-center justify-between">
+        <span className="text-sm font-medium text-gray-700">{title}（自动计算只读）</span>
+        <span className={`text-xl font-bold ${valClass}`}>
+          {value === null ? '-' : `${currency}${formatProfitText(value)}`}
+        </span>
+      </div>
+      <p className="text-xs text-gray-500 mt-1">{formula}</p>
+      {value === null && <p className="text-xs text-amber-600 mt-0.5">付款金额未填写，暂不计算利润</p>}
+      {value !== null && value < 0 && <p className="text-xs text-red-500 mt-0.5">负数表示亏损</p>}
     </div>
   )
 }

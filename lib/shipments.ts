@@ -88,6 +88,9 @@ export function buildPaymentInfoPayload(
  *       · 若 manual_doc_status 有值（手动改过下拉框）→ 按 manual_doc_status 保存（如已取消）
  *       · 否则若业务员在「完成」单据上纯财务保存（未解锁维护）→ 保持 'completed'
  *       · 其他情况 → 'processing'（处理中）
+ *   - status_action = 'finance'（第 28 条「提交财务数据」）：
+ *       · 强制只保存财务/付款字段，绝不修改 doc_status（即使客户端传了 doc_status / manual_doc_status 也忽略）
+ *       · 同时绝不修改任何基础信息字段
  * - 基础信息可写条件：
  *   - 新建时均可写；
  *   - 编辑时：操作员对「待处理/处理中」默认可写；其余情况（含业务员改基础信息、完成后改基础信息）
@@ -105,35 +108,43 @@ export function buildShipmentPayload(
   const payload: Record<string, unknown> = {}
 
   // ---- 状态与解锁参数解析 ----
-  const statusAction = body.status_action === 'submit' || body.status_action === 'save' ? body.status_action : undefined
+  const statusAction =
+    body.status_action === 'submit' || body.status_action === 'save' || body.status_action === 'finance'
+      ? body.status_action
+      : undefined
+  const isFinanceOnly = statusAction === 'finance'
+
   let manualDocStatus: string | undefined
-  if (body.manual_doc_status !== undefined && body.manual_doc_status !== null && body.manual_doc_status !== '') {
+  if (!isFinanceOnly && body.manual_doc_status !== undefined && body.manual_doc_status !== null && body.manual_doc_status !== '') {
     const ms = String(body.manual_doc_status)
     if (!(DOC_STATUS as readonly string[]).includes(ms)) return { payload: {}, error: '单据状态无效' }
     manualDocStatus = ms
   }
-  const unlockBasic = toBool(body.unlock_basic) || manualDocStatus === 'processing' || manualDocStatus === 'pending'
+  const unlockBasic = !isFinanceOnly && (toBool(body.unlock_basic) || manualDocStatus === 'processing' || manualDocStatus === 'pending')
 
-  let nextDocStatus: string
-  if (statusAction === 'submit') {
-    nextDocStatus = 'completed'
-  } else if (manualDocStatus) {
-    nextDocStatus = manualDocStatus
-  } else if (statusAction === 'save') {
-    if (!isCreate && role === 'sales' && existing?.doc_status === 'completed') {
+  let nextDocStatus: string = String(existing?.doc_status ?? 'pending')
+  if (!isFinanceOnly) {
+    if (statusAction === 'submit') {
       nextDocStatus = 'completed'
+    } else if (manualDocStatus) {
+      nextDocStatus = manualDocStatus
+    } else if (statusAction === 'save') {
+      if (!isCreate && role === 'sales' && existing?.doc_status === 'completed') {
+        nextDocStatus = 'completed'
+      } else {
+        nextDocStatus = 'processing'
+      }
     } else {
-      nextDocStatus = 'processing'
+      nextDocStatus = String(body.doc_status ?? existing?.doc_status ?? (isCreate ? 'pending' : 'processing'))
     }
-  } else {
-    nextDocStatus = String(body.doc_status ?? existing?.doc_status ?? (isCreate ? 'pending' : 'processing'))
-  }
-  if (!(DOC_STATUS as readonly string[]).includes(nextDocStatus)) {
-    return { payload: {}, error: '单据状态无效' }
+    if (!(DOC_STATUS as readonly string[]).includes(nextDocStatus)) {
+      return { payload: {}, error: '单据状态无效' }
+    }
   }
 
   const existingStatus = String(existing?.doc_status || '')
   const basicEditable = (() => {
+    if (isFinanceOnly) return false
     if (isCreate) return true
     if (existingStatus === 'cancelled') return unlockBasic
     if (role === 'operator') {
@@ -141,7 +152,10 @@ export function buildShipmentPayload(
     }
     return unlockBasic
   })()
-  const financeEditable = isCreate || existingStatus === 'completed' || unlockBasic
+  // 财务独立提交（status_action='finance'）时，业务员在「完成」单据或已解锁维护模式下可写财务
+  const financeEditable = isFinanceOnly
+    ? !isCreate && (existingStatus === 'completed' || toBool(body.unlock_basic))
+    : isCreate || existingStatus === 'completed' || unlockBasic
 
   // ---- 基础信息字段（无权限时整体忽略） ----
   if (basicEditable) {
@@ -247,7 +261,7 @@ export function buildShipmentPayload(
     }
   }
 
-  if (isCreate || statusAction || manualDocStatus || body.doc_status !== undefined) {
+  if (!isFinanceOnly && (isCreate || statusAction || manualDocStatus || body.doc_status !== undefined)) {
     payload.doc_status = nextDocStatus
   }
 

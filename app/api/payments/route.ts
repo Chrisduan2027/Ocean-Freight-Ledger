@@ -2,9 +2,10 @@ import { NextResponse } from 'next/server'
 import { requireSales } from '@/lib/auth'
 import { getAdminClient } from '@/lib/supabase'
 import { buildPaymentInfoPayload } from '@/lib/shipments'
+import { attachProfit } from '@/lib/profit'
 
 const PAYMENT_LIST_SELECT =
-  'id, bl_number, ship_name, customer_id, customer:customers(id,name), entry_date, ship_date, doc_status, payment_status, fee_status, pay_rmb_total, pay_usd_total, pay_rmb_other, pay_usd_other, pay_remark, pay_detail_remark, updated_at'
+  'id, bl_number, ship_name, customer_id, customer:customers(id,name), entry_date, ship_date, doc_status, payment_status, fee_status, rmb_fee, usd_fee, pay_rmb_total, pay_usd_total, pay_rmb_other, pay_usd_other, pay_remark, pay_detail_remark, updated_at'
 
 export async function GET() {
   const { error } = await requireSales()
@@ -17,7 +18,7 @@ export async function GET() {
     .order('created_at', { ascending: false })
 
   if (dbError) return NextResponse.json({ error: dbError.message }, { status: 500 })
-  return NextResponse.json(data || [])
+  return NextResponse.json((data || []).map(r => attachProfit(r)))
 }
 
 export async function PATCH(request: Request) {
@@ -57,5 +58,5 @@ export async function PATCH(request: Request) {
 
   if (dbError) return NextResponse.json({ error: dbError.message }, { status: 400 })
   if (!data) return NextResponse.json({ error: '保存付款信息失败' }, { status: 500 })
-  return NextResponse.json(data)
+  return NextResponse.json(attachProfit(data))
 }
