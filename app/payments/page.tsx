@@ -35,7 +35,7 @@ interface PaymentRow {
   pay_detail_remark?: string | null
 }
 
-const COL_COUNT = 15
+const COL_COUNT = 17
 
 export default function PaymentsPage() {
   const { user, loading: authLoading } = useAuth()
@@ -486,6 +486,8 @@ export default function PaymentsPage() {
                     <Th>费用状态</Th>
                     <Th>付款状态</Th>
                     <Th>收款状态</Th>
+                    <Th>RMB费用合计</Th>
+                    <Th>USD费用合计</Th>
                     <Th>人民币总价</Th>
                     <Th>美元总价</Th>
                     <Th>人民币利润</Th>
@@ -524,6 +526,12 @@ export default function PaymentsPage() {
                           <td className="px-4 py-3 whitespace-nowrap">{badge(r.payment_status || 'unpaid', STATUS_CONFIG.payment)}</td>
                           <td className="px-4 py-3 whitespace-nowrap">{badge(r.collect_status || 'uncollected', STATUS_CONFIG.collect)}</td>
                           <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-700">
+                            {r.rmb_fee != null ? `¥${Number(r.rmb_fee).toLocaleString()}` : '-'}
+                          </td>
+                          <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-700">
+                            {r.usd_fee != null ? `$${Number(r.usd_fee).toLocaleString()}` : '-'}
+                          </td>
+                          <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-700">
                             {r.pay_rmb_total != null ? `¥${Number(r.pay_rmb_total).toLocaleString()}` : '-'}
                           </td>
                           <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-700">
@@ -547,6 +555,39 @@ export default function PaymentsPage() {
                     })
                   )}
                 </tbody>
+                {filtered.length > 0 && (
+                  <tfoot className="bg-gray-100 border-t-2 border-gray-300 text-sm font-semibold text-gray-900">
+                    <tr>
+                      <td className="px-4 py-3"></td>
+                      <td className="px-4 py-3 whitespace-nowrap">合计（{summary.count} 单）</td>
+                      <td className="px-4 py-3"></td>
+                      <td className="px-4 py-3"></td>
+                      <td className="px-4 py-3"></td>
+                      <td className="px-4 py-3"></td>
+                      <td className="px-4 py-3"></td>
+                      <td className="px-4 py-3"></td>
+                      <td className="px-4 py-3"></td>
+                      <td className="px-4 py-3 whitespace-nowrap">¥{formatProfitText(summary.rmbFee)}</td>
+                      <td className="px-4 py-3 whitespace-nowrap">${formatProfitText(summary.usdFee)}</td>
+                      <td className="px-4 py-3 whitespace-nowrap">¥{formatProfitText(summary.payRmbT)}</td>
+                      <td className="px-4 py-3 whitespace-nowrap">${formatProfitText(summary.payUsdT)}</td>
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <div className={summary.rmbP < 0 ? 'text-red-600' : 'text-emerald-700'}>
+                          {summary.rmbMiss === summary.count ? '-' : `¥${formatProfitText(summary.rmbP)}`}
+                        </div>
+                        {summary.rmbMiss > 0 && <div className="text-[11px] font-normal text-amber-600">{summary.rmbMiss} 单未计</div>}
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <div className={summary.usdP < 0 ? 'text-red-600' : 'text-emerald-700'}>
+                          {summary.usdMiss === summary.count ? '-' : `$${formatProfitText(summary.usdP)}`}
+                        </div>
+                        {summary.usdMiss > 0 && <div className="text-[11px] font-normal text-amber-600">{summary.usdMiss} 单未计</div>}
+                      </td>
+                      <td className="px-4 py-3"></td>
+                      <td className="px-4 py-3"></td>
+                    </tr>
+                  </tfoot>
+                )}
               </table>
             </div>
           )}
