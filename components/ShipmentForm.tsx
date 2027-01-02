@@ -2,17 +2,18 @@
 
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { useRouter } from 'next/navigation'
-import { Plus, Trash2, RotateCcw, AlertTriangle, Save } from 'lucide-react'
+import { Plus, Trash2, RotateCcw, AlertTriangle, Save, CheckCircle, LockKeyhole, Unlock } from 'lucide-react'
 import { useAuth } from './AuthContext'
 import CustomerModal, { type Customer } from './CustomerModal'
+import PaymentFields, { paymentStateFromRecord, type PaymentFormValues } from './PaymentFields'
 import {
   CONTAINER_TYPES,
   DOC_STATUS,
-  PAYMENT_STATUS,
-  COLLECT_STATUS,
+  FEE_STATUS,
   ISSUE_TYPES,
   LOAD_TYPES,
   STATUS_CONFIG,
+  type Role,
 } from '@/lib/constants'
 import {
   RMB_FEE_ITEMS,
@@ -20,7 +21,6 @@ import {
   createFeeGroup,
   defaultRmbForQty,
   groupRmbSubtotal,
-  groupUsdSubtotal,
   round2,
   syncFeeGroups,
   type ContainerFeeGroup,
@@ -51,6 +51,7 @@ export interface ShipmentRecord {
   is_factory_stuff?: boolean
   factory_address?: string | null
   doc_status: string
+  fee_status?: string
   payment_status?: string
   collect_status?: string
   rmb_fee?: number | null
@@ -58,6 +59,12 @@ export interface ShipmentRecord {
   declare_fee_usd?: number | null
   amend_declare_fee_usd?: number | null
   other_surcharge_usd?: number | null
+  pay_rmb_total?: number | null
+  pay_usd_total?: number | null
+  pay_rmb_other?: number | null
+  pay_usd_other?: number | null
+  pay_remark?: string | null
+  pay_detail_remark?: string | null
   container_types?: string[]
   container_details?: { type: string; qty: number }[] | null
   container_fees?: ContainerFeeGroup[] | null
@@ -83,17 +90,8 @@ function mapToDetails(qtyMap: Record<string, number>): { type: string; qty: numb
   return CONTAINER_TYPES.filter(t => qtyMap[t] !== undefined).map(t => ({ type: t, qty: Number(qtyMap[t]) || 0 }))
 }
 
-export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | null }) {
-  const router = useRouter()
-  const { user, loading: authLoading } = useAuth()
-  const role = user?.role
-  const isEdit = Boolean(initial)
-
-  const [customers, setCustomers] = useState<Customer[]>([])
-  const [loadingCustomers, setLoadingCustomers] = useState(true)
-  const [customerModalOpen, setCustomerModalOpen] = useState(false)
-
-  const [form, setForm] = useState({
+function makeFormState(initial?: ShipmentRecord | null) {
+  return {
     bl_number: initial?.bl_number || '',
     ship_name: initial?.ship_name || '',
     ship_owner: initial?.ship_owner || '',
@@ -114,15 +112,73 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
     yard_address: initial?.yard_address || '',
     is_factory_stuff: Boolean(initial?.is_factory_stuff),
     factory_address: initial?.factory_address || '',
-    doc_status: initial?.doc_status || 'pending',
-    payment_status: initial?.payment_status || 'unpaid',
+    doc_status: initial?.doc_status || 'processing',
+    fee_status: initial?.fee_status || 'processing',
     collect_status: initial?.collect_status || 'uncollected',
     declare_fee_usd: initial?.declare_fee_usd != null ? String(initial.declare_fee_usd) : '',
     amend_declare_fee_usd: initial?.amend_declare_fee_usd != null ? String(initial.amend_declare_fee_usd) : '',
     other_surcharge_usd: initial?.other_surcharge_usd != null ? String(initial.other_surcharge_usd) : '',
     remark: initial?.remark || '',
-  })
+  }
+}
 
+type FormState = ReturnType<typeof makeFormState>
+
+function buildSnapshot(
+  form: FormState,
+  qtyMap: Record<string, number>,
+  feeGroups: ContainerFeeGroup[],
+  payForm: PaymentFormValues,
+  role?: Role
+): string {
+  const isSales = role === 'sales'
+  const cleanForm: Record<string, unknown> = { ...form }
+  if (!isSales) {
+    for (const k of ['collect_status', 'declare_fee_usd', 'amend_declare_fee_usd', 'other_surcharge_usd']) cleanForm[k] = ''
+  }
+  return JSON.stringify({
+    form: cleanForm,
+    qtyMap,
+    feeGroups: isSales ? feeGroups : [],
+    payForm: isSales ? payForm : null,
+  })
+}
+
+export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | null }) {
+  const router = useRouter()
+  const { user, loading: authLoading } = useAuth()
+  const role = user?.role
+  const isSales = role === 'sales'
+  const recordId = initial?.id || null
+  const isEdit = Boolean(recordId)
+
+  const [serverDocStatus, setServerDocStatus] = useState<string>(initial?.doc_status || 'processing')
+  const [maintenanceMode, setMaintenanceMode] = useState<boolean>(() => {
+    if (!initial) return true
+    if (role === 'sales') return false
+    return initial.doc_status === 'processing' || initial.doc_status === 'pending'
+  })
+  const [manualDocStatus, setManualDocStatus] = useState<string | null>(null)
+  const [saveMessage, setSaveMessage] = useState('')
+
+  // 权限初始化（用户信息加载完成后按角色校准一次初始锁定状态）
+  const permInitRef = useRef(false)
+  useEffect(() => {
+    if (authLoading || permInitRef.current) return
+    permInitRef.current = true
+    if (!initial) {
+      setMaintenanceMode(true)
+    } else {
+      setMaintenanceMode(role === 'operator' && (initial.doc_status === 'processing' || initial.doc_status === 'pending'))
+    }
+  }, [authLoading, role, initial])
+
+  const [customers, setCustomers] = useState<Customer[]>([])
+  const [loadingCustomers, setLoadingCustomers] = useState(true)
+  const [customerModalOpen, setCustomerModalOpen] = useState(false)
+
+  const [form, setForm] = useState<FormState>(() => makeFormState(initial))
+  const [payForm, setPayForm] = useState<PaymentFormValues>(() => paymentStateFromRecord(initial))
   const [qtyMap, setQtyMap] = useState<Record<string, number>>(() => initialQtyMap(initial))
 
   const [feeGroups, setFeeGroups] = useState<ContainerFeeGroup[]>(() => {
@@ -136,10 +192,27 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
     return buildLegacyFeeGroups(details, initial.rmb_fee, initial.usd_fee)
   })
 
-  const draftKey = useMemo(() => (user?.username ? `shipment_draft_${isEdit ? initial?.id : 'new'}_${user.username}` : null), [user?.username, isEdit, initial?.id])
+  // 编辑权限计算
+  const basicEditable = !isEdit || maintenanceMode
+  const financeEditable = isSales && (!isEdit || serverDocStatus === 'completed' || maintenanceMode)
+
+  const draftKey = useMemo(
+    () => (user?.username ? `shipment_draft_${recordId || 'new'}_${user.username}` : null),
+    [user?.username, recordId]
+  )
   const [draftRestoredAt, setDraftRestoredAt] = useState<string | null>(null)
   const [draftReady, setDraftReady] = useState(false)
-  const [pendingEditDraft, setPendingEditDraft] = useState<{ savedAt: string; data: { form: typeof form; qtyMap: Record<string, number>; feeGroups: ContainerFeeGroup[] } } | null>(null)
+  const [pendingEditDraft, setPendingEditDraft] = useState<{
+    savedAt: string
+    data: {
+      form: FormState
+      qtyMap: Record<string, number>
+      feeGroups: ContainerFeeGroup[]
+      payForm?: PaymentFormValues
+      manualDocStatus?: string | null
+      maintenanceMode?: boolean
+    }
+  } | null>(null)
 
   // 加载本机草稿（仅当前登录用户自己的 key）
   useEffect(() => {
@@ -165,44 +238,7 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
     }
     setDraftReady(true)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user?.username, draftKey, draftReady, isEdit])
-
-  // 自动保存草稿到 localStorage（按用户隔离）
-  useEffect(() => {
-    if (!draftKey || !draftReady || savedRef.current || authLoading) return
-    try {
-      const payload = JSON.stringify({
-        savedAt: new Date().toISOString(),
-        data: { form, qtyMap, feeGroups: role === 'sales' ? feeGroups : [] },
-      })
-      localStorage.setItem(draftKey, payload)
-    } catch {
-      // storage full or disabled -> ignore silently
-    }
-  }, [form, qtyMap, feeGroups, draftKey, draftReady, authLoading, role])
-
-  const clearDraft = () => {
-    if (draftKey) {
-      try { localStorage.removeItem(draftKey) } catch {}
-    }
-  }
-
-  const discardNewDraft = () => {
-    clearDraft()
-    const blankQty: Record<string, number> = {}
-    setQtyMap(blankQty)
-    setFeeGroups([])
-    setForm({
-      bl_number: '', ship_name: '', ship_owner: '', customer_id: '', customer_contact: '',
-      entry_date: todayLocal(), ship_date: '', destination: '', product_name: '',
-      issue_type: ISSUE_TYPES[0], load_type: LOAD_TYPES[0], operator: '',
-      manifest_qty: '', bl_qty: '', customs_declared: false, customs_qty: '1',
-      is_stuffed: false, yard_address: '', is_factory_stuff: false, factory_address: '',
-      doc_status: 'pending', payment_status: 'unpaid', collect_status: 'uncollected',
-      declare_fee_usd: '', amend_declare_fee_usd: '', other_surcharge_usd: '', remark: '',
-    })
-    setDraftRestoredAt(null)
-  }
+  }, [user?.username, draftKey, draftReady])
 
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
@@ -213,14 +249,31 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
 
   // 脏数据（未保存改动）计算
   const currentSnapshot = useMemo(
-    () =>
-      JSON.stringify({
-        form: role === 'sales' ? form : { ...form, payment_status: '', collect_status: '', declare_fee_usd: '', amend_declare_fee_usd: '', other_surcharge_usd: '' },
-        qtyMap,
-        feeGroups: role === 'sales' ? feeGroups : [],
-      }),
-    [form, qtyMap, feeGroups, role]
+    () => buildSnapshot(form, qtyMap, feeGroups, payForm, role),
+    [form, qtyMap, feeGroups, payForm, role]
   )
+  const isDirty = !authLoading && baselineRef.current !== null && currentSnapshot !== baselineRef.current
+
+  // 自动保存草稿到 localStorage（仅在有未保存改动时写入）
+  useEffect(() => {
+    if (!draftKey || !draftReady || authLoading || !isDirty) return
+    try {
+      const payload = JSON.stringify({
+        savedAt: new Date().toISOString(),
+        data: {
+          form,
+          qtyMap,
+          feeGroups: isSales ? feeGroups : [],
+          payForm: isSales ? payForm : undefined,
+          manualDocStatus,
+          maintenanceMode,
+        },
+      })
+      localStorage.setItem(draftKey, payload)
+    } catch {
+      // storage full or disabled -> ignore silently
+    }
+  }, [form, qtyMap, feeGroups, payForm, draftKey, draftReady, authLoading, isDirty, isSales, manualDocStatus, maintenanceMode])
 
   useEffect(() => {
     if (!authLoading && baselineRef.current === null) {
@@ -229,7 +282,22 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authLoading, currentSnapshot])
 
-  const isDirty = !authLoading && baselineRef.current !== null && currentSnapshot !== baselineRef.current
+  const clearDraft = () => {
+    if (draftKey) {
+      try { localStorage.removeItem(draftKey) } catch {}
+    }
+  }
+
+  const discardNewDraft = () => {
+    clearDraft()
+    setQtyMap({})
+    setFeeGroups([])
+    setForm(makeFormState(null))
+    setPayForm(paymentStateFromRecord(null))
+    setManualDocStatus(null)
+    setMaintenanceMode(true)
+    setDraftRestoredAt(null)
+  }
 
   // 拦截内部链接点击（顶部菜单、返回等）
   useEffect(() => {
@@ -275,7 +343,32 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
     loadCustomers()
   }, [loadCustomers])
 
-  const set = (key: string, value: string | boolean) => setForm(prev => ({ ...prev, [key]: value }))
+  const set = (key: string, value: string | boolean) => {
+    setSaveMessage('')
+    setForm(prev => ({ ...prev, [key]: value }))
+  }
+
+  const setPay = (key: keyof PaymentFormValues, value: string) => {
+    setSaveMessage('')
+    setPayForm(prev => ({ ...prev, [key]: value }))
+  }
+
+  const handleDocStatusChange = (v: string) => {
+    setSaveMessage('')
+    set('doc_status', v)
+    setManualDocStatus(v)
+    if (v === 'processing' || v === 'pending') {
+      setMaintenanceMode(true)
+    }
+    // 选择「完成 / 已取消」时暂不锁输入框，等保存成功后再按最新状态锁定，避免新建时漏传基础字段
+  }
+
+  const handleUnlockBasic = () => {
+    setSaveMessage('')
+    setMaintenanceMode(true)
+    setManualDocStatus('processing')
+    setForm(prev => ({ ...prev, doc_status: 'processing' }))
+  }
 
   const handleCustomerChange = (cid: string) => {
     const c = customers.find(x => x.id === cid)
@@ -287,7 +380,6 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
     const details = mapToDetails(nextQty)
     setFeeGroups(prev => {
       const base = syncFeeGroups(details, prev)
-      // 对已有箱型数量发生变化的组，按比例调整 RMB 子费用金额（用户后续仍可手改）
       return base.map(g => {
         const prevGroup = prev.find(p => p.type === g.type)
         const oldQ = prevQty[g.type]
@@ -304,6 +396,7 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
   }
 
   const toggleType = (type: string) => {
+    if (!basicEditable) return
     const next = { ...qtyMap }
     if (next[type] !== undefined) {
       delete next[type]
@@ -315,12 +408,14 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
   }
 
   const setContainerQty = (type: string, qty: number) => {
+    if (!basicEditable) return
     const next = { ...qtyMap, [type]: Number.isNaN(qty) ? 0 : qty }
     setQtyMap(next)
     syncFeesWithQtyMap(next, qtyMap)
   }
 
   const resetGroupDefault = (type: string) => {
+    if (!financeEditable) return
     const qty = Number(qtyMap[type]) || 1
     setFeeGroups(prev => prev.map(g => (g.type === type ? { ...g, rmb: defaultRmbForQty(type, qty) } : g)))
   }
@@ -364,58 +459,87 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
 
   const selectedCustomerObj = useMemo(() => customers.find(c => c.id === form.customer_id), [customers, form.customer_id])
 
-  // 保存函数（供表单提交和“保存并离开”共用）
-  const doSave = async (): Promise<boolean> => {
+  // 保存函数：action='save' 保存修改；action='submit' 提交（完成）
+  const doSave = async (action: 'save' | 'submit'): Promise<ShipmentRecord | null> => {
     setError('')
-    const details = selectedTypes
-      .map(t => ({ type: t, qty: Number(qtyMap[t]) }))
-      .sort((a, b) => (CONTAINER_TYPES as readonly string[]).indexOf(a.type) - (CONTAINER_TYPES as readonly string[]).indexOf(b.type))
+    setSaveMessage('')
 
-    if (details.length === 0) {
-      setError('请至少选择一种货柜类型')
-      return false
-    }
-    for (const d of details) {
-      if (!Number.isInteger(d.qty) || d.qty < 1) {
-        setError(`货柜 ${d.type} 的数量必须是大于 0 的整数`)
-        return false
+    if (basicEditable) {
+      if (!form.bl_number.trim()) {
+        setError('提单号不能为空')
+        return null
       }
-    }
-    if (!form.customer_id) {
-      setError('请选择客户')
-      return false
+      if (!form.ship_name.trim()) {
+        setError('船名不能为空')
+        return null
+      }
+      if (!form.customer_id) {
+        setError('请选择客户')
+        return null
+      }
+      const details = selectedTypes
+        .map(t => ({ type: t, qty: Number(qtyMap[t]) }))
+        .sort((a, b) => (CONTAINER_TYPES as readonly string[]).indexOf(a.type) - (CONTAINER_TYPES as readonly string[]).indexOf(b.type))
+      if (details.length === 0) {
+        setError('请至少选择一种货柜类型')
+        return null
+      }
+      for (const d of details) {
+        if (!Number.isInteger(d.qty) || d.qty < 1) {
+          setError(`货柜 ${d.type} 的数量必须是大于 0 的整数`)
+          return null
+        }
+      }
+      if (form.customs_declared) {
+        const cq = Number(form.customs_qty)
+        if (!Number.isInteger(cq) || cq < 1) {
+          setError('报关选择「是」时，请填写大于 0 的整数报关单数量')
+          return null
+        }
+      }
     }
 
     const body: Record<string, unknown> = {
-      bl_number: form.bl_number,
-      ship_name: form.ship_name,
-      ship_owner: form.ship_owner,
-      customer_id: form.customer_id,
-      customer_contact: form.customer_contact,
-      entry_date: form.entry_date,
-      ship_date: form.ship_date || null,
-      destination: form.destination,
-      product_name: form.product_name,
-      issue_type: form.issue_type,
-      load_type: form.load_type,
-      operator: form.operator,
-      manifest_qty: form.manifest_qty === '' ? null : Number(form.manifest_qty),
-      bl_qty: form.bl_qty === '' ? null : Number(form.bl_qty),
-      customs_declared: form.customs_declared,
-      customs_qty: form.customs_declared ? (form.customs_qty === '' ? null : Number(form.customs_qty)) : null,
-      is_stuffed: form.is_stuffed,
-      yard_address: form.is_stuffed ? form.yard_address : null,
-      is_factory_stuff: form.is_factory_stuff,
-      factory_address: form.is_factory_stuff ? form.factory_address : null,
-      doc_status: form.doc_status,
-      container_details: details,
-      remark: form.remark,
+      status_action: action,
+      unlock_basic: isEdit ? maintenanceMode : true,
+    }
+    if (manualDocStatus) body.manual_doc_status = manualDocStatus
+
+    if (basicEditable) {
+      const details = selectedTypes
+        .map(t => ({ type: t, qty: Number(qtyMap[t]) }))
+        .sort((a, b) => (CONTAINER_TYPES as readonly string[]).indexOf(a.type) - (CONTAINER_TYPES as readonly string[]).indexOf(b.type))
+      Object.assign(body, {
+        bl_number: form.bl_number,
+        ship_name: form.ship_name,
+        ship_owner: form.ship_owner,
+        customer_id: form.customer_id,
+        customer_contact: form.customer_contact,
+        entry_date: form.entry_date,
+        ship_date: form.ship_date || null,
+        destination: form.destination,
+        product_name: form.product_name,
+        issue_type: form.issue_type,
+        load_type: form.load_type,
+        operator: form.operator,
+        manifest_qty: form.manifest_qty === '' ? null : Number(form.manifest_qty),
+        bl_qty: form.bl_qty === '' ? null : Number(form.bl_qty),
+        customs_declared: form.customs_declared,
+        customs_qty: form.customs_declared ? (form.customs_qty === '' ? null : Number(form.customs_qty)) : null,
+        is_stuffed: form.is_stuffed,
+        yard_address: form.is_stuffed ? form.yard_address : null,
+        is_factory_stuff: form.is_factory_stuff,
+        factory_address: form.is_factory_stuff ? form.factory_address : null,
+        container_details: details,
+        remark: form.remark,
+      })
     }
 
-    if (role === 'sales') {
+    if (isSales && financeEditable) {
       body.declare_fee_usd = form.declare_fee_usd === '' ? null : Number(form.declare_fee_usd)
       body.amend_declare_fee_usd = form.amend_declare_fee_usd === '' ? null : Number(form.amend_declare_fee_usd)
       body.other_surcharge_usd = form.other_surcharge_usd === '' ? null : Number(form.other_surcharge_usd)
+      body.fee_status = form.fee_status
       body.container_fees = feeGroups.map(g => ({
         type: g.type,
         qty: Number(qtyMap[g.type]) || g.qty,
@@ -423,14 +547,14 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
         usd_unit: Number(g.usd_unit) || 0,
       }))
       if (isEdit) {
-        body.payment_status = form.payment_status
         body.collect_status = form.collect_status
+        Object.assign(body, payForm)
       }
     }
 
     setSubmitting(true)
     try {
-      const res = await fetch(isEdit ? `/api/shipments/${initial!.id}` : '/api/shipments', {
+      const res = await fetch(isEdit ? `/api/shipments/${recordId}` : '/api/shipments', {
         method: isEdit ? 'PATCH' : 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
@@ -440,26 +564,74 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
       if (!res.ok) {
         setError(data.error || '保存失败')
         window.scrollTo({ top: 0, behavior: 'smooth' })
-        return false
+        return null
       }
-      savedRef.current = true
+
+      // 用服务端返回的数据同步本地状态（确保合计、状态完全一致）
+      const savedRec = data as ShipmentRecord
+      const nextForm = makeFormState(savedRec)
+      if (!isSales) {
+        nextForm.collect_status = form.collect_status
+        nextForm.declare_fee_usd = form.declare_fee_usd
+        nextForm.amend_declare_fee_usd = form.amend_declare_fee_usd
+        nextForm.other_surcharge_usd = form.other_surcharge_usd
+      }
+      const nextQtyMap = initialQtyMap(savedRec)
+      const nextFeeGroups =
+        isSales && Array.isArray(savedRec.container_fees) && savedRec.container_fees.length > 0
+          ? syncFeeGroups(mapToDetails(nextQtyMap), savedRec.container_fees)
+          : feeGroups
+      const nextPayForm = isSales ? paymentStateFromRecord(savedRec) : payForm
+      const nextMaintenance =
+        action === 'save'
+          ? role === 'sales'
+            ? savedRec.doc_status === 'completed'
+              ? false
+              : savedRec.doc_status === 'cancelled'
+                ? false
+                : maintenanceMode
+            : savedRec.doc_status === 'processing' || savedRec.doc_status === 'pending'
+          : maintenanceMode
+
+      baselineRef.current = buildSnapshot(nextForm, nextQtyMap, nextFeeGroups, nextPayForm, role)
+      setForm(nextForm)
+      setQtyMap(nextQtyMap)
+      setFeeGroups(nextFeeGroups)
+      setPayForm(nextPayForm)
+      setServerDocStatus(savedRec.doc_status)
+      setManualDocStatus(null)
+      setMaintenanceMode(nextMaintenance)
+      savedRef.current = false
       clearDraft()
-      baselineRef.current = currentSnapshot
-      return true
+      setSaveMessage(`已保存成功！当前单据状态：${STATUS_CONFIG.doc[savedRec.doc_status as keyof typeof STATUS_CONFIG.doc]?.label || savedRec.doc_status}`)
+      return savedRec
     } catch {
       setSubmitting(false)
       setError('网络错误，请重试')
-      return false
+      return null
     }
   }
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault()
-    const ok = await doSave()
-    if (ok) {
-      router.push('/shipments')
+  const handleSaveOnly = async () => {
+    const wasEdit = isEdit
+    const data = await doSave('save')
+    if (!data) return
+    if (!wasEdit) {
+      // 新建保存后留在该单据的编辑页（切换为正式编辑地址，避免重复新建）
+      savedRef.current = true
+      clearDraft()
+      router.replace(`/shipments/${data.id}/edit`)
       router.refresh()
     }
+  }
+
+  const handleSubmitComplete = async () => {
+    const data = await doSave('submit')
+    if (!data) return
+    savedRef.current = true
+    clearDraft()
+    router.push('/shipments')
+    router.refresh()
   }
 
   const requestLeave = (href: string) => {
@@ -476,8 +648,10 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
     const target = leaveTarget || '/shipments'
     setLeaveTarget(null)
     leaveTargetRef.current = null
-    const ok = await doSave()
-    if (ok) {
+    const data = await doSave('save')
+    if (data) {
+      savedRef.current = true
+      clearDraft()
       router.push(target)
       router.refresh()
     }
@@ -501,11 +675,11 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
     return <div className="card p-12 text-center text-gray-500">加载用户信息...</div>
   }
 
+  const docLabel = (v: string) => STATUS_CONFIG.doc[v as keyof typeof STATUS_CONFIG.doc]?.label || v
+
   return (
     <>
-      <form onSubmit={handleSubmit} className="card p-6 sm:p-8" onClick={e => {
-        // 顶部导航链接已被 document 捕获拦截；此处阻止表单内非提交跳转
-      }}>
+      <form onSubmit={e => { e.preventDefault(); if (!submitting) handleSaveOnly() }} className="card p-6 sm:p-8">
         {draftRestoredAt && !isEdit && (
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2 bg-blue-50 border border-blue-200 text-blue-800 rounded-lg px-3 py-2 text-sm">
             <span>已恢复上次未提交的草稿（本机保存于 {draftRestoredAt}）</span>
@@ -521,9 +695,19 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
               <button
                 type="button"
                 onClick={() => {
-                  setForm(prev => ({ ...prev, ...pendingEditDraft.data.form }))
+                  const restoredForm = { ...makeFormState(initial), ...pendingEditDraft.data.form }
+                  setForm(restoredForm)
                   setQtyMap(pendingEditDraft.data.qtyMap)
                   if (Array.isArray(pendingEditDraft.data.feeGroups)) setFeeGroups(pendingEditDraft.data.feeGroups)
+                  if (pendingEditDraft.data.payForm && isSales) setPayForm(pendingEditDraft.data.payForm)
+                  setMaintenanceMode(pendingEditDraft.data.maintenanceMode !== undefined ? pendingEditDraft.data.maintenanceMode : restoredForm.doc_status !== initial?.doc_status)
+                  setManualDocStatus(
+                    pendingEditDraft.data.manualDocStatus !== undefined
+                      ? pendingEditDraft.data.manualDocStatus
+                      : restoredForm.doc_status !== initial?.doc_status
+                        ? restoredForm.doc_status
+                        : null
+                  )
                   setPendingEditDraft(null)
                 }}
                 className="text-primary-700 hover:underline"
@@ -543,6 +727,43 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
             </div>
           </div>
         )}
+
+        {saveMessage && (
+          <div className="mb-5 text-sm bg-green-50 text-green-800 border border-green-200 rounded-lg px-4 py-3 flex items-center gap-2">
+            <CheckCircle className="w-4 h-4 text-green-600 shrink-0" />
+            <span>{saveMessage}</span>
+          </div>
+        )}
+
+        {isEdit && !basicEditable && form.doc_status !== 'cancelled' && (
+          <div className="mb-5 text-xs bg-gray-50 text-gray-700 border border-gray-200 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <span className="flex items-center gap-2">
+              <LockKeyhole className="w-4 h-4 text-gray-500 shrink-0" />
+              <span>
+                {isSales
+                  ? serverDocStatus === 'completed'
+                    ? '「完成」单据：基础信息只读，可直接修改下方财务与付款信息（保存修改后仍保持「完成」）。如需改基础信息，请解锁维护。'
+                    : '非「完成」单据：业务员默认只读。如需协助维护，请解锁基础信息后再修改。'
+                  : '当前单据基础信息已锁定。如需修改基础信息，请解锁维护或将单据状态切换为「处理中」。'}
+              </span>
+            </span>
+            <button
+              type="button"
+              onClick={handleUnlockBasic}
+              className="text-xs font-medium text-primary-700 bg-primary-50 hover:bg-primary-100 border border-primary-200 rounded-md px-2.5 py-1.5 flex items-center gap-1"
+            >
+              <Unlock className="w-3.5 h-3.5" />
+              维护基础信息
+            </button>
+          </div>
+        )}
+
+        {isEdit && maintenanceMode && (
+          <div className="mb-5 text-xs bg-amber-50 text-amber-900 border border-amber-200 rounded-lg px-4 py-2.5">
+            当前处于「维护模式」：基础信息已解锁可改。点「保存修改」保存为<strong>处理中</strong>并留在本页；点「提交」保存并设为<strong>完成</strong>后返回列表。
+          </div>
+        )}
+
         {isDirty && (
           <div className="mb-5 text-xs bg-amber-50 text-amber-800 border border-amber-200 rounded-lg px-3 py-2">
             当前有未保存的修改，离开页面前会提醒您保存。
@@ -552,15 +773,15 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           <Field label="提单号" required>
-            <input type="text" value={form.bl_number} onChange={e => set('bl_number', e.target.value)} className="input-field" required placeholder="如 OOLU1234567890" />
+            <input type="text" value={form.bl_number} onChange={e => set('bl_number', e.target.value)} disabled={!basicEditable} className="input-field" required placeholder="如 OOLU1234567890" />
           </Field>
           <Field label="船名" required>
-            <input type="text" value={form.ship_name} onChange={e => set('ship_name', e.target.value)} className="input-field" required />
+            <input type="text" value={form.ship_name} onChange={e => set('ship_name', e.target.value)} disabled={!basicEditable} className="input-field" required />
           </Field>
 
           <Field label="客户" required>
             <div className="flex gap-2">
-              <select value={form.customer_id} onChange={e => handleCustomerChange(e.target.value)} className="input-field flex-1" required disabled={loadingCustomers}>
+              <select value={form.customer_id} onChange={e => handleCustomerChange(e.target.value)} disabled={!basicEditable || loadingCustomers} className="input-field flex-1" required>
                 <option value="">{loadingCustomers ? '加载客户中...' : '请选择客户'}</option>
                 {customerOptions.map(c => (
                   <option key={c.id} value={c.id}>
@@ -571,6 +792,7 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
               </select>
               <button
                 type="button"
+                disabled={!basicEditable}
                 onClick={() => setCustomerModalOpen(true)}
                 className="btn-secondary whitespace-nowrap flex items-center gap-1 text-sm px-3"
                 title="快速新增客户"
@@ -585,6 +807,7 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
               type="text"
               value={form.customer_contact}
               onChange={e => set('customer_contact', e.target.value)}
+              disabled={!basicEditable}
               className="input-field"
               placeholder="选择客户后自动带出，可修改"
             />
@@ -592,23 +815,23 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
           </Field>
 
           <Field label="录入日期" required>
-            <input type="date" value={form.entry_date} onChange={e => set('entry_date', e.target.value)} className="input-field" required />
+            <input type="date" value={form.entry_date} onChange={e => set('entry_date', e.target.value)} disabled={!basicEditable} className="input-field" required />
           </Field>
           <Field label="船期">
-            <input type="date" value={form.ship_date} onChange={e => set('ship_date', e.target.value)} className="input-field" />
+            <input type="date" value={form.ship_date} onChange={e => set('ship_date', e.target.value)} disabled={!basicEditable} className="input-field" />
           </Field>
 
           <Field label="目的港">
-            <input type="text" value={form.destination} onChange={e => set('destination', e.target.value)} className="input-field" placeholder="如 洛杉矶 / 鹿特丹" />
+            <input type="text" value={form.destination} onChange={e => set('destination', e.target.value)} disabled={!basicEditable} className="input-field" placeholder="如 洛杉矶 / 鹿特丹" />
           </Field>
           <Field label="品名">
-            <input type="text" value={form.product_name} onChange={e => set('product_name', e.target.value)} className="input-field" />
+            <input type="text" value={form.product_name} onChange={e => set('product_name', e.target.value)} disabled={!basicEditable} className="input-field" />
           </Field>
 
-          {/* 出单方式 + 仓单数量 + 提单数量（仓单/提单数量紧跟出单方式后） */}
+          {/* 出单方式 + 仓单数量 + 提单数量 */}
           <div className="md:col-span-2 grid grid-cols-1 sm:grid-cols-3 gap-4 bg-gray-50/60 rounded-lg p-3 border border-gray-100">
             <Field label="出单方式">
-              <select value={form.issue_type} onChange={e => set('issue_type', e.target.value)} className="input-field bg-white">
+              <select value={form.issue_type} onChange={e => set('issue_type', e.target.value)} disabled={!basicEditable} className="input-field bg-white">
                 {ISSUE_TYPES.map(t => (
                   <option key={t} value={t}>{t}</option>
                 ))}
@@ -621,6 +844,7 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
                 step="1"
                 value={form.manifest_qty}
                 onChange={e => set('manifest_qty', e.target.value)}
+                disabled={!basicEditable}
                 className="input-field bg-white"
                 placeholder="如 1"
               />
@@ -632,6 +856,7 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
                 step="1"
                 value={form.bl_qty}
                 onChange={e => set('bl_qty', e.target.value)}
+                disabled={!basicEditable}
                 className="input-field bg-white"
                 placeholder="如 3"
               />
@@ -639,26 +864,39 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
           </div>
 
           <Field label="装载类型">
-            <select value={form.load_type} onChange={e => set('load_type', e.target.value)} className="input-field">
+            <select value={form.load_type} onChange={e => set('load_type', e.target.value)} disabled={!basicEditable} className="input-field">
               {LOAD_TYPES.map(t => (
                 <option key={t} value={t}>{t}</option>
               ))}
             </select>
           </Field>
-          <Field label="单据状态">
-            <select value={form.doc_status} onChange={e => set('doc_status', e.target.value)} className="input-field">
+
+          <div>
+            <div className="flex items-center justify-between mb-2">
+              <label className="text-sm font-medium text-gray-700">单据状态</label>
+              {isEdit && !basicEditable && (
+                <button type="button" onClick={handleUnlockBasic} className="text-xs text-primary-600 hover:underline">
+                  转为处理中并维护
+                </button>
+              )}
+            </div>
+            <select value={form.doc_status} onChange={e => handleDocStatusChange(e.target.value)} className="input-field">
               {DOC_STATUS.map(s => (
                 <option key={s} value={s}>{STATUS_CONFIG.doc[s].label}</option>
               ))}
             </select>
-          </Field>
+            <p className="text-xs text-gray-400 mt-1">
+              {manualDocStatus
+                ? `已手动选择「${docLabel(manualDocStatus)}」：点「保存修改」按此状态保存（点「提交」仍设为完成）`
+                : '可手动选择（含已取消）；不手动改时点「保存修改」为处理中、点「提交」为完成'}
+            </p>
+          </div>
 
-          {/* 操作员 → 配载公司（配载公司紧跟操作员之后） */}
           <Field label="操作员">
-            <input type="text" value={form.operator} onChange={e => set('operator', e.target.value)} className="input-field" placeholder="负责操作的人员姓名" />
+            <input type="text" value={form.operator} onChange={e => set('operator', e.target.value)} disabled={!basicEditable} className="input-field" placeholder="负责操作的人员姓名" />
           </Field>
           <Field label="配载公司">
-            <input type="text" value={form.ship_owner} onChange={e => set('ship_owner', e.target.value)} className="input-field" placeholder="如 长荣海运 / 中远海运" />
+            <input type="text" value={form.ship_owner} onChange={e => set('ship_owner', e.target.value)} disabled={!basicEditable} className="input-field" placeholder="如 长荣海运 / 中远海运" />
           </Field>
         </div>
 
@@ -666,13 +904,13 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
         <div className="mt-6 border-t border-gray-100 pt-6">
           <h3 className="text-sm font-semibold text-gray-700 mb-4">报关与装箱信息</h3>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-            {/* 报关 */}
             <div className="rounded-lg border border-gray-200 p-4 space-y-3">
               <div className="flex items-center justify-between">
                 <label className="text-sm font-medium text-gray-700">报关</label>
                 <select
                   value={form.customs_declared ? 'yes' : 'no'}
                   onChange={e => set('customs_declared', e.target.value === 'yes')}
+                  disabled={!basicEditable}
                   className="input-field w-24"
                 >
                   <option value="no">否</option>
@@ -687,21 +925,21 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
                     step="1"
                     value={form.customs_qty}
                     onChange={e => set('customs_qty', e.target.value)}
+                    disabled={!basicEditable}
                     className="input-field"
-                    required
                     placeholder="如 1"
                   />
                 </Field>
               )}
             </div>
 
-            {/* 装箱（独立开关） */}
             <div className="rounded-lg border border-gray-200 p-4 space-y-3">
               <div className="flex items-center justify-between">
                 <label className="text-sm font-medium text-gray-700">装箱</label>
                 <select
                   value={form.is_stuffed ? 'yes' : 'no'}
                   onChange={e => set('is_stuffed', e.target.value === 'yes')}
+                  disabled={!basicEditable}
                   className="input-field w-24"
                 >
                   <option value="no">否</option>
@@ -714,6 +952,7 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
                     type="text"
                     value={form.yard_address}
                     onChange={e => set('yard_address', e.target.value)}
+                    disabled={!basicEditable}
                     className="input-field"
                     placeholder="请输入堆场详细地址"
                   />
@@ -721,13 +960,13 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
               )}
             </div>
 
-            {/* 产装（独立开关） */}
             <div className="rounded-lg border border-gray-200 p-4 space-y-3">
               <div className="flex items-center justify-between">
                 <label className="text-sm font-medium text-gray-700">产装</label>
                 <select
                   value={form.is_factory_stuff ? 'yes' : 'no'}
                   onChange={e => set('is_factory_stuff', e.target.value === 'yes')}
+                  disabled={!basicEditable}
                   className="input-field w-24"
                 >
                   <option value="no">否</option>
@@ -740,6 +979,7 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
                     type="text"
                     value={form.factory_address}
                     onChange={e => set('factory_address', e.target.value)}
+                    disabled={!basicEditable}
                     className="input-field"
                     placeholder="请输入产装详细地址"
                   />
@@ -764,8 +1004,9 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
                 <button
                   key={type}
                   type="button"
+                  disabled={!basicEditable}
                   onClick={() => toggleType(type)}
-                  className={`px-3.5 py-2 rounded-lg border text-sm transition-colors ${
+                  className={`px-3.5 py-2 rounded-lg border text-sm transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
                     active ? 'bg-primary-600 text-white border-primary-600' : 'bg-white text-gray-700 border-gray-300 hover:border-primary-400'
                   }`}
                 >
@@ -788,12 +1029,12 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
                     max={9999}
                     step={1}
                     value={qtyMap[type]}
+                    disabled={!basicEditable}
                     onChange={e => setContainerQty(type, parseInt(e.target.value, 10))}
                     className="input-field flex-1 text-center"
-                    required
                   />
                   <span className="text-sm text-gray-500">个</span>
-                  <button type="button" onClick={() => toggleType(type)} className="text-gray-400 hover:text-red-500" title="移除">
+                  <button type="button" disabled={!basicEditable} onClick={() => toggleType(type)} className="text-gray-400 hover:text-red-500 disabled:opacity-40" title="移除">
                     <Trash2 className="w-4 h-4" />
                   </button>
                 </div>
@@ -802,8 +1043,8 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
           )}
         </div>
 
-        {/* 业务员专属：按箱型分组的费用明细、申报费USD、合计 */}
-        {role === 'sales' && (
+        {/* 业务员专属：费用明细与合计、费用状态、收款状态 */}
+        {isSales && (
           <div className="mt-6 border-t border-gray-100 pt-6">
             <div className="flex flex-wrap items-center justify-between mb-4 gap-2">
               <h3 className="text-sm font-semibold text-gray-700">费用明细与合计（仅业务员可见）</h3>
@@ -812,13 +1053,39 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
               )}
             </div>
 
-            {/* 申报费 / 改申报费 / 其他附加费（均为美元，手填，全部计入 USD 费用合计） */}
+            {!financeEditable && (
+              <p className="mb-4 text-xs bg-gray-100 text-gray-600 rounded-lg px-3 py-2">
+                当前状态下财务信息为只读（点上方「保存修改」不会改动原费用）；如需修改费用请点击「维护基础信息」解锁。
+              </p>
+            )}
+
+            <div className="mb-5 grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <Field label="费用状态">
+                <select value={form.fee_status} onChange={e => set('fee_status', e.target.value)} disabled={!financeEditable} className="input-field">
+                  {FEE_STATUS.map(s => (
+                    <option key={s} value={s}>{STATUS_CONFIG.fee[s].label}</option>
+                  ))}
+                </select>
+              </Field>
+              {isEdit && (
+                <Field label="收款状态">
+                  <select value={form.collect_status} onChange={e => set('collect_status', e.target.value)} disabled={!financeEditable} className="input-field">
+                    {(['uncollected', 'partial', 'collected'] as const).map(s => (
+                      <option key={s} value={s}>{STATUS_CONFIG.collect[s].label}</option>
+                    ))}
+                  </select>
+                </Field>
+              )}
+            </div>
+
+            {/* 申报费 / 改申报费 / 其他附加费（均为美元） */}
             <div className="mb-5 grid grid-cols-1 sm:grid-cols-3 gap-4">
               <Field label="申报费（美元）">
                 <input
                   type="text"
                   inputMode="decimal"
                   value={form.declare_fee_usd}
+                  disabled={!financeEditable}
                   onChange={e => { const v = e.target.value; if (v === '' || /^\d*\.?\d*$/.test(v)) set('declare_fee_usd', v) }}
                   className="input-field"
                   placeholder="手填美元金额"
@@ -829,6 +1096,7 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
                   type="text"
                   inputMode="decimal"
                   value={form.amend_declare_fee_usd}
+                  disabled={!financeEditable}
                   onChange={e => { const v = e.target.value; if (v === '' || /^\d*\.?\d*$/.test(v)) set('amend_declare_fee_usd', v) }}
                   className="input-field"
                   placeholder="手填美元金额"
@@ -839,6 +1107,7 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
                   type="text"
                   inputMode="decimal"
                   value={form.other_surcharge_usd}
+                  disabled={!financeEditable}
                   onChange={e => { const v = e.target.value; if (v === '' || /^\d*\.?\d*$/.test(v)) set('other_surcharge_usd', v) }}
                   className="input-field"
                   placeholder="手填美元金额"
@@ -861,15 +1130,17 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
                         </div>
                         <div className="flex items-center gap-3 text-sm">
                           <span className="text-gray-600">组 RMB 小计：<b className="text-gray-900">¥{groupRmbSubtotal(g).toLocaleString()}</b></span>
-                          <button
-                            type="button"
-                            onClick={() => resetGroupDefault(g.type)}
-                            className="text-xs text-primary-600 hover:underline flex items-center gap-1"
-                            title="将本组 RMB 子费用恢复为该箱型默认单价×数量"
-                          >
-                            <RotateCcw className="w-3 h-3" />
-                            重置RMB默认价
-                          </button>
+                          {financeEditable && (
+                            <button
+                              type="button"
+                              onClick={() => resetGroupDefault(g.type)}
+                              className="text-xs text-primary-600 hover:underline flex items-center gap-1"
+                              title="将本组 RMB 子费用恢复为该箱型默认单价×数量"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              重置RMB默认价
+                            </button>
+                          )}
                         </div>
                       </div>
 
@@ -880,6 +1151,7 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
                             <MoneyInput
                               value={g.rmb[item.key as RmbKey]}
                               onChange={n => updateGroupRmb(g.type, item.key as RmbKey, n)}
+                              disabled={!financeEditable}
                               className="input-field text-sm py-1.5 bg-white"
                             />
                           </div>
@@ -892,6 +1164,7 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
                           <MoneyInput
                             value={g.usd_unit}
                             onChange={n => updateGroupUsdUnit(g.type, n)}
+                            disabled={!financeEditable}
                             className="input-field text-sm py-1.5 bg-white"
                             placeholder="手填美元单价，如 1200"
                           />
@@ -906,7 +1179,6 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
               </div>
             )}
 
-            {/* 合计栏 */}
             <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="rounded-xl bg-primary-50 border border-primary-100 p-4">
                 <p className="text-xs text-primary-700 mb-1">RMB 费用合计（自动汇总，不可手改）</p>
@@ -922,45 +1194,54 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
               </div>
             </div>
 
-            {/* 支付与收款状态（仅编辑页显示；新建默认未支付/未收款） */}
-            {isEdit && (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mt-6 pt-5 border-t border-gray-100">
-                <Field label="支付状态">
-                  <select value={form.payment_status} onChange={e => set('payment_status', e.target.value)} className="input-field">
-                    {PAYMENT_STATUS.map(s => (
-                      <option key={s} value={s}>{STATUS_CONFIG.payment[s].label}</option>
-                    ))}
-                  </select>
-                </Field>
-                <Field label="收款状态">
-                  <select value={form.collect_status} onChange={e => set('collect_status', e.target.value)} className="input-field">
-                    {COLLECT_STATUS.map(s => (
-                      <option key={s} value={s}>{STATUS_CONFIG.collect[s].label}</option>
-                    ))}
-                  </select>
-                </Field>
-              </div>
-            )}
             {!isEdit && (
               <p className="text-xs text-gray-500 mt-3">
-                新建单据的支付状态、收款状态默认分别为「未支付」「未收款」，保存后可在编辑页修改。
+                新建单据默认：费用状态「处理中」、付款状态「未付款」、收款状态「未收款」；付款信息与状态可在保存后的编辑页或「付款管理」页维护。
               </p>
             )}
           </div>
         )}
 
+        {/* 业务员专属：付款信息（仅编辑已有单据时显示；与付款管理页共用同一字段，实时同步） */}
+        {isSales && isEdit && (
+          <div className="mt-6 border-t border-gray-100 pt-6">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+              <h3 className="text-sm font-semibold text-gray-700">付款信息（仅业务员可见，与「付款管理」同步）</h3>
+              <span className="text-xs text-gray-400">保存后同步更新发货列表「付款状态」</span>
+            </div>
+            <PaymentFields blNumber={form.bl_number} values={payForm} onChange={setPay} disabled={!financeEditable} />
+          </div>
+        )}
+
         <div className="mt-6">
           <Field label="备注">
-            <textarea rows={3} value={form.remark} onChange={e => set('remark', e.target.value)} className="input-field" placeholder="其他需要说明的信息" />
+            <textarea rows={3} value={form.remark} onChange={e => set('remark', e.target.value)} disabled={!basicEditable} className="input-field" placeholder="其他需要说明的信息" />
           </Field>
         </div>
 
-        <div className="mt-8 flex justify-end gap-3">
-          <button type="button" onClick={() => requestLeave('/shipments')} className="btn-secondary px-6">
+        <div className="mt-8 flex flex-wrap justify-end items-center gap-3 pt-4 border-t border-gray-100">
+          <button type="button" onClick={() => requestLeave('/shipments')} disabled={submitting} className="btn-secondary px-6">
             返回/取消
           </button>
-          <button type="submit" disabled={submitting} className="btn-primary px-8 disabled:opacity-50">
-            {submitting ? '保存中...' : isEdit ? '保存修改' : '保存发货单'}
+          <button
+            type="button"
+            onClick={handleSaveOnly}
+            disabled={submitting}
+            className="btn-secondary px-6 border border-primary-300 !bg-white !text-primary-700 hover:!bg-primary-50 flex items-center gap-2"
+            title="保存当前修改（默认状态：处理中；手动改过状态下拉则按手动状态保存）"
+          >
+            <Save className="w-4 h-4" />
+            {submitting ? '处理中...' : '保存修改'}
+          </button>
+          <button
+            type="button"
+            onClick={handleSubmitComplete}
+            disabled={submitting}
+            className="btn-primary px-8 flex items-center gap-2"
+            title="保存全部修改并将单据状态设为「完成」，返回发货列表"
+          >
+            <CheckCircle className="w-4 h-4" />
+            {submitting ? '提交中...' : '提交'}
           </button>
         </div>
       </form>
@@ -986,7 +1267,10 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
               </div>
               <h3 className="text-lg font-semibold text-gray-900">当前发货单尚未保存</h3>
             </div>
-            <div className="text-sm text-gray-600 mb-6 space-y-2"><p>您有刚录入或修改的内容还未提交保存到系统，是否先保存此单？</p><p className="text-xs text-gray-400">（您的输入已自动保存在本机浏览器草稿中，选择“不保存直接离开”后下次仍可恢复）</p></div>
+            <div className="text-sm text-gray-600 mb-6 space-y-2">
+              <p>您有刚录入或修改的内容还未提交保存到系统，是否先保存此单？</p>
+              <p className="text-xs text-gray-400">（您的输入已自动保存在本机浏览器草稿中，选择“不保存直接离开”后下次仍可恢复）</p>
+            </div>
             <div className="space-y-2.5">
               <button
                 onClick={handleSaveAndLeave}
@@ -1016,11 +1300,13 @@ function MoneyInput({
   onChange,
   className,
   placeholder,
+  disabled,
 }: {
   value: number
   onChange: (n: number) => void
   className?: string
   placeholder?: string
+  disabled?: boolean
 }) {
   const [draft, setDraft] = useState<string | null>(null)
   const shown = draft !== null ? draft : (value === 0 || value === undefined || value === null ? '' : String(value))
@@ -1030,14 +1316,17 @@ function MoneyInput({
       type="text"
       inputMode="decimal"
       value={shown}
+      disabled={disabled}
       placeholder={placeholder ?? '0'}
       onFocus={e => {
+        if (disabled) return
         const el = e.currentTarget
         const s = value === 0 || value === undefined || value === null ? '' : String(value)
         setDraft(s)
         if (s !== '') requestAnimationFrame(() => { try { el.select() } catch {} })
       }}
       onChange={e => {
+        if (disabled) return
         const v = e.target.value
         if (v !== '' && !/^\d*\.?\d{0,4}$/.test(v)) return
         setDraft(v)

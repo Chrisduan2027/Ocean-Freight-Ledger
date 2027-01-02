@@ -33,6 +33,7 @@ export default function ShipmentsListPage() {
   const [isLoading, setIsLoading] = useState(true)
   const [searchTerm, setSearchTerm] = useState('')
   const [docStatusFilter, setDocStatusFilter] = useState('all')
+  const [feeStatusFilter, setFeeStatusFilter] = useState('all')
   const [customerFilter, setCustomerFilter] = useState('all')
   const [shipFrom, setShipFrom] = useState('')
   const [shipTo, setShipTo] = useState('')
@@ -63,6 +64,7 @@ export default function ShipmentsListPage() {
     const kw = searchTerm.toLowerCase().trim()
     return shipments.filter(s => {
       if (docStatusFilter !== 'all' && s.doc_status !== docStatusFilter) return false
+      if (isSales && feeStatusFilter !== 'all' && (s.fee_status || 'processing') !== feeStatusFilter) return false
       if (customerFilter !== 'all' && s.customer_id !== customerFilter) return false
       if (shipFrom || shipTo) {
         if (!s.ship_date) return false
@@ -80,13 +82,14 @@ export default function ShipmentsListPage() {
         s.product_name?.toLowerCase().includes(kw)
       )
     })
-  }, [shipments, searchTerm, docStatusFilter, customerFilter, shipFrom, shipTo])
+  }, [shipments, searchTerm, docStatusFilter, feeStatusFilter, customerFilter, shipFrom, shipTo, isSales])
 
-  const hasFilters = Boolean(searchTerm || docStatusFilter !== 'all' || customerFilter !== 'all' || shipFrom || shipTo)
+  const hasFilters = Boolean(searchTerm || docStatusFilter !== 'all' || (isSales && feeStatusFilter !== 'all') || customerFilter !== 'all' || shipFrom || shipTo)
 
   const resetFilters = () => {
     setSearchTerm('')
     setDocStatusFilter('all')
+    setFeeStatusFilter('all')
     setCustomerFilter('all')
     setShipFrom('')
     setShipTo('')
@@ -100,7 +103,9 @@ export default function ShipmentsListPage() {
     const headers = [
       '提单号', '客户', '客户联系人', '船名', '配载公司', '录入日期', '船期', '目的港', '品名',
       '出单方式', '仓单数量', '提单数量', '报关', '报关单数量', '装箱', '堆场详细地址', '产装', '产装详细地址',
-      '装载类型', '操作员', '单据状态', '货柜明细', '总箱数',
+      '装载类型', '操作员', '单据状态',
+      ...(isSales ? ['费用状态'] : []),
+      '货柜明细', '总箱数',
       ...(isSales
         ? [
             ...RMB_FEE_ITEMS.map(i => `${i.label}(元)`),
@@ -109,9 +114,16 @@ export default function ShipmentsListPage() {
             '申报费(美元)',
             '改申报费(美元)',
             '其他附加费(美元)',
+            '付款状态',
+            '收款状态',
+            '付款-人民币总价',
+            '付款-美元总价',
+            '付款-人民币其他',
+            '付款-美元其他',
+            '付款备注',
+            '付款详细备注',
           ]
         : []),
-      ...(isSales ? ['支付状态', '收款状态'] : []),
       '备注',
     ]
 
@@ -139,6 +151,7 @@ export default function ShipmentsListPage() {
         s.load_type || '',
         s.operator || '',
         label(s.doc_status, STATUS_CONFIG.doc),
+        ...(isSales ? [label(s.fee_status || 'processing', STATUS_CONFIG.fee)] : []),
         formatContainerSummary(s) === '-' ? '' : formatContainerSummary(s),
         containerTotalQty(s),
       ]
@@ -153,7 +166,16 @@ export default function ShipmentsListPage() {
           ]
         : []
       const payRow: unknown[] = isSales
-        ? [label(s.payment_status || 'unpaid', STATUS_CONFIG.payment), label(s.collect_status || 'uncollected', STATUS_CONFIG.collect)]
+        ? [
+            label(s.payment_status || 'unpaid', STATUS_CONFIG.payment),
+            label(s.collect_status || 'uncollected', STATUS_CONFIG.collect),
+            s.pay_rmb_total ?? '',
+            s.pay_usd_total ?? '',
+            s.pay_rmb_other ?? '',
+            s.pay_usd_other ?? '',
+            s.pay_remark || '',
+            s.pay_detail_remark || '',
+          ]
         : []
       return [...baseRow, ...feeRow, ...payRow, s.remark || '']
     })
@@ -167,7 +189,7 @@ export default function ShipmentsListPage() {
     return <span className={`inline-flex px-2 py-0.5 text-xs font-semibold rounded-full ${cfg.class}`}>{cfg.label}</span>
   }
 
-  const colCount = isSales ? 16 : 12
+  const colCount = isSales ? 15 : 12
 
   return (
     <div className="min-h-screen bg-gray-50">
@@ -190,9 +212,16 @@ export default function ShipmentsListPage() {
               <option value="all">全部单据状态</option>
               <option value="pending">待处理</option>
               <option value="processing">处理中</option>
-              <option value="completed">已完成</option>
+              <option value="completed">完成</option>
               <option value="cancelled">已取消</option>
             </select>
+            {isSales && (
+              <select value={feeStatusFilter} onChange={e => setFeeStatusFilter(e.target.value)} className="input-field w-auto min-w-[130px]">
+                <option value="all">全部费用状态</option>
+                <option value="processing">费用：处理中</option>
+                <option value="completed">费用：完成</option>
+              </select>
+            )}
             <select value={customerFilter} onChange={e => setCustomerFilter(e.target.value)} className="input-field w-auto min-w-[140px]">
               <option value="all">全部客户</option>
               {customerList.map(([id, name]) => (
@@ -251,13 +280,12 @@ export default function ShipmentsListPage() {
                     <Th>品名</Th>
                     <Th>货柜明细</Th>
                     <Th>报关/装箱</Th>
-                    <Th>单据</Th>
+                    <Th>单据状态</Th>
                     {isSales && (
                       <>
-                        <Th>RMB费用</Th>
-                        <Th>USD费用</Th>
-                        <Th>支付</Th>
-                        <Th>收款</Th>
+                        <Th>费用状态</Th>
+                        <Th>付款状态</Th>
+                        <Th>收款状态</Th>
                       </>
                     )}
                     <Th>操作</Th>
@@ -273,7 +301,9 @@ export default function ShipmentsListPage() {
                   ) : (
                     filteredShipments.map(s => (
                       <tr key={s.id} className="hover:bg-gray-50">
-                        <td className="px-4 py-3 whitespace-nowrap text-sm font-medium text-gray-900">{s.bl_number}</td>
+                        <td className="px-4 py-3 whitespace-nowrap text-sm font-medium text-primary-700">
+                          <Link href={`/shipments/${s.id}/edit`} className="hover:underline">{s.bl_number}</Link>
+                        </td>
                         <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-900">{s.customer?.name || '-'}</td>
                         <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-700">{s.customer_contact || s.customer?.contact || '-'}</td>
                         <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-700">{s.ship_name}</td>
@@ -286,12 +316,7 @@ export default function ShipmentsListPage() {
                         <td className="px-4 py-3 whitespace-nowrap">{badge(s.doc_status, STATUS_CONFIG.doc)}</td>
                         {isSales && (
                           <>
-                            <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-700">
-                              {s.rmb_fee != null ? `¥${Number(s.rmb_fee).toLocaleString()}` : '-'}
-                            </td>
-                            <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-700">
-                              {s.usd_fee != null ? `$${Number(s.usd_fee).toLocaleString()}` : '-'}
-                            </td>
+                            <td className="px-4 py-3 whitespace-nowrap">{badge(s.fee_status || 'processing', STATUS_CONFIG.fee)}</td>
                             <td className="px-4 py-3 whitespace-nowrap">{badge(s.payment_status || 'unpaid', STATUS_CONFIG.payment)}</td>
                             <td className="px-4 py-3 whitespace-nowrap">{badge(s.collect_status || 'uncollected', STATUS_CONFIG.collect)}</td>
                           </>

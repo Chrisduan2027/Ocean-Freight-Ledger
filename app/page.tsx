@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react'
 import Link from 'next/link'
-import { Ship, Plus, List, Users, BarChart3, ShieldCheck, DollarSign } from 'lucide-react'
+import { Ship, Plus, List, Users, BarChart3, ShieldCheck, DollarSign, Wallet } from 'lucide-react'
 import AppHeader from '@/components/AppHeader'
 import { useAuth } from '@/components/AuthContext'
 
@@ -53,6 +53,9 @@ export default function Home() {
           <ActionCard href="/shipments" icon={<List className="w-7 h-7 text-green-600" />} bg="bg-green-100" title="发货列表" desc="查看和管理所有发货记录" />
           <ActionCard href="/customers" icon={<Users className="w-7 h-7 text-orange-600" />} bg="bg-orange-100" title="客户管理" desc="维护客户资料与启用状态" />
           <ActionCard href="/reports" icon={<BarChart3 className="w-7 h-7 text-purple-600" />} bg="bg-purple-100" title="统计报表" desc="查看业务数据统计和分析" />
+          {isSales && (
+            <ActionCard href="/payments" icon={<Wallet className="w-7 h-7 text-emerald-600" />} bg="bg-emerald-100" title="付款管理" desc="按提单号维护付款信息与付款状态" />
+          )}
           {isSales && (
             <ActionCard href="/users" icon={<ShieldCheck className="w-7 h-7 text-indigo-600" />} bg="bg-indigo-100" title="用户管理" desc="新增用户、分配角色、重置密码" />
           )}

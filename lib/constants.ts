@@ -4,6 +4,7 @@ export const CONTAINER_TYPES = [
 ] as const
 
 export const DOC_STATUS = ['pending', 'processing', 'completed', 'cancelled'] as const
+export const FEE_STATUS = ['processing', 'completed'] as const
 export const PAYMENT_STATUS = ['unpaid', 'partial', 'paid'] as const
 export const COLLECT_STATUS = ['uncollected', 'partial', 'collected'] as const
 export const CUSTOMER_STATUS = ['active', 'disabled'] as const
@@ -21,13 +22,17 @@ export const STATUS_CONFIG = {
   doc: {
     pending: { label: '待处理', class: 'bg-yellow-100 text-yellow-800' },
     processing: { label: '处理中', class: 'bg-blue-100 text-blue-800' },
-    completed: { label: '已完成', class: 'bg-green-100 text-green-800' },
+    completed: { label: '完成', class: 'bg-green-100 text-green-800' },
     cancelled: { label: '已取消', class: 'bg-gray-100 text-gray-800' },
   },
+  fee: {
+    processing: { label: '处理中', class: 'bg-blue-100 text-blue-800' },
+    completed: { label: '完成', class: 'bg-green-100 text-green-800' },
+  },
   payment: {
-    unpaid: { label: '未支付', class: 'bg-red-100 text-red-800' },
-    partial: { label: '部分支付', class: 'bg-yellow-100 text-yellow-800' },
-    paid: { label: '已支付', class: 'bg-green-100 text-green-800' },
+    unpaid: { label: '未付款', class: 'bg-red-100 text-red-800' },
+    partial: { label: '部分付款', class: 'bg-yellow-100 text-yellow-800' },
+    paid: { label: '已付款', class: 'bg-green-100 text-green-800' },
   },
   collect: {
     uncollected: { label: '未收款', class: 'bg-red-100 text-red-800' },
