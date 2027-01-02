@@ -43,7 +43,7 @@ export default function LoginPage() {
           <div className="w-16 h-16 bg-primary-100 rounded-2xl flex items-center justify-center mb-4">
             <Ship className="w-9 h-9 text-primary-600" />
           </div>
-          <h1 className="text-2xl font-bold text-gray-900">海运发货台账</h1>
+          <h1 className="text-xl sm:text-2xl font-bold text-gray-900">鼎新货运代理台账系统</h1>
           <p className="text-sm text-gray-500 mt-1">请使用用户名和密码登录</p>
         </div>
 

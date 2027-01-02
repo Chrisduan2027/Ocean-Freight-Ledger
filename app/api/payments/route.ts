@@ -3,6 +3,7 @@ import { requireSales } from '@/lib/auth'
 import { getAdminClient } from '@/lib/supabase'
 import { buildPaymentInfoPayload } from '@/lib/shipments'
 import { attachProfit } from '@/lib/profit'
+import { FEE_STATUS } from '@/lib/constants'
 
 const PAYMENT_LIST_SELECT =
   'id, bl_number, ship_name, customer_id, customer:customers(id,name), entry_date, ship_date, doc_status, payment_status, collect_status, fee_status, rmb_fee, usd_fee, pay_rmb_total, pay_usd_total, pay_rmb_other, pay_usd_other, pay_remark, pay_detail_remark, updated_at'
@@ -43,6 +44,12 @@ export async function PATCH(request: Request) {
 
   const { payload, error: vErr } = buildPaymentInfoPayload(body, { includeStatus: true })
   if (vErr) return NextResponse.json({ error: vErr }, { status: 400 })
+  if (body.fee_status !== undefined) {
+    if (!(FEE_STATUS as readonly string[]).includes(String(body.fee_status))) {
+      return NextResponse.json({ error: '费用状态无效' }, { status: 400 })
+    }
+    payload.fee_status = String(body.fee_status)
+  }
   if (Object.keys(payload).length === 0) {
     return NextResponse.json({ error: '没有需要更新的付款字段' }, { status: 400 })
   }
@@ -57,6 +64,6 @@ export async function PATCH(request: Request) {
     .maybeSingle()
 
   if (dbError) return NextResponse.json({ error: dbError.message }, { status: 400 })
-  if (!data) return NextResponse.json({ error: '保存付款信息失败' }, { status: 500 })
+  if (!data) return NextResponse.json({ error: '保存收付款信息失败' }, { status: 500 })
   return NextResponse.json(attachProfit(data))
 }

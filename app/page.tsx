@@ -26,7 +26,7 @@ export default function Home() {
 
       <main className="max-w-7xl mx-auto px-4 py-8">
         <div className="mb-6">
-          <h2 className="text-2xl font-bold text-gray-900">欢迎使用海运发货台账</h2>
+          <h2 className="text-2xl font-bold text-gray-900">欢迎使用鼎新货运代理台账系统</h2>
           <p className="text-sm text-gray-500 mt-1">
             {user ? `${user.username}，当前角色：${isSales ? '业务员' : '操作员'}` : '加载中...'}
           </p>

@@ -6,7 +6,7 @@ import { Search, RotateCcw, Wallet, X, Save, ExternalLink, ShieldAlert, Download
 import AppHeader from '@/components/AppHeader'
 import { useAuth } from '@/components/AuthContext'
 import PaymentFields, { paymentStateFromRecord, type PaymentFormValues } from '@/components/PaymentFields'
-import { COLLECT_STATUS, PAYMENT_STATUS, STATUS_CONFIG } from '@/lib/constants'
+import { COLLECT_STATUS, FEE_STATUS, PAYMENT_STATUS, STATUS_CONFIG } from '@/lib/constants'
 import { computeProfit, formatProfitText } from '@/lib/profit'
 import { round2 } from '@/lib/fees'
 import { downloadCsv, todayFilename } from '@/lib/export'
@@ -61,6 +61,7 @@ export default function PaymentsPage() {
   const [editing, setEditing] = useState<PaymentRow | null>(null)
   const [payForm, setPayForm] = useState<PaymentFormValues>(paymentStateFromRecord(null))
   const [collectStatus, setCollectStatus] = useState('uncollected')
+  const [feeStatus, setFeeStatus] = useState('processing')
   const [initialSnapshot, setInitialSnapshot] = useState('')
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
@@ -270,14 +271,16 @@ export default function PaymentsPage() {
   const openEditor = (row: PaymentRow) => {
     const values = paymentStateFromRecord(row)
     const cs = row.collect_status || 'uncollected'
+    const fs = row.fee_status || 'processing'
     setEditing(row)
     setPayForm(values)
     setCollectStatus(cs)
-    setInitialSnapshot(JSON.stringify({ ...values, collect_status: cs }))
+    setFeeStatus(fs)
+    setInitialSnapshot(JSON.stringify({ ...values, collect_status: cs, fee_status: fs }))
     setSaveError('')
   }
 
-  const isModalDirty = editing !== null && JSON.stringify({ ...payForm, collect_status: collectStatus }) !== initialSnapshot
+  const isModalDirty = editing !== null && JSON.stringify({ ...payForm, collect_status: collectStatus, fee_status: feeStatus }) !== initialSnapshot
 
   const closeEditor = () => {
     if (isModalDirty && !window.confirm('收付款信息尚未保存，确定放弃本次修改吗？')) return
@@ -294,7 +297,7 @@ export default function PaymentsPage() {
       const res = await fetch('/api/payments', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: editing.id, ...payForm, collect_status: collectStatus }),
+        body: JSON.stringify({ id: editing.id, ...payForm, collect_status: collectStatus, fee_status: feeStatus }),
       })
       const data = await res.json()
       setSaving(false)
@@ -687,15 +690,23 @@ export default function PaymentsPage() {
               )}
               {saveError && <div className="mb-4 text-sm text-red-600 bg-red-50 rounded-lg p-3">{saveError}</div>}
 
-              {/* 收款状态（与明细列表同步；付款状态在下方组件内） */}
-              <div className="mb-5 rounded-lg bg-gray-50 border border-gray-200 p-4 grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-2">收款状态</label>
-                  <select value={collectStatus} onChange={e => setCollectStatus(e.target.value)} disabled={editing.doc_status === 'cancelled'} className="input-field bg-white">
-                    {COLLECT_STATUS.map(s => <option key={s} value={s}>{STATUS_CONFIG.collect[s].label}</option>)}
-                  </select>
+              {/* 费用状态与收款状态（与明细列表同步；付款状态在下方组件内） */}
+              <div className="mb-5 rounded-lg bg-gray-50 border border-gray-200 p-4 space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-2">费用状态</label>
+                    <select value={feeStatus} onChange={e => setFeeStatus(e.target.value)} disabled={editing.doc_status === 'cancelled'} className="input-field bg-white">
+                      {FEE_STATUS.map(s => <option key={s} value={s}>{STATUS_CONFIG.fee[s].label}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-2">收款状态</label>
+                    <select value={collectStatus} onChange={e => setCollectStatus(e.target.value)} disabled={editing.doc_status === 'cancelled'} className="input-field bg-white">
+                      {COLLECT_STATUS.map(s => <option key={s} value={s}>{STATUS_CONFIG.collect[s].label}</option>)}
+                    </select>
+                  </div>
                 </div>
-                <p className="text-xs text-gray-500 sm:pt-6">收款状态与发货列表「收款状态」列自动同步，不影响单据状态。</p>
+                <p className="text-xs text-gray-500">费用状态、上方收款状态与下方付款状态均与发货列表对应列自动同步，且不影响单据状态。</p>
               </div>
 
               <PaymentFields

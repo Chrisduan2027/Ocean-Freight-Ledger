@@ -33,7 +33,7 @@ export default function AppHeader({ title, backHref = '/' }: { title?: string; b
         <div className="flex items-center gap-3">
           <Link href="/" className="flex items-center gap-3">
             <Ship className="w-7 h-7 text-primary-600" />
-            <span className="text-xl font-bold text-gray-900">海运发货台账</span>
+            <span className="text-base sm:text-xl font-bold text-gray-900">鼎新货运代理台账系统</span>
           </Link>
           {title && (
             <>
