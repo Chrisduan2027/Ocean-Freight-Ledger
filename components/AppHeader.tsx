@@ -16,7 +16,7 @@ export default function AppHeader({ title, backHref = '/' }: { title?: string; b
   const navItems = [
     { href: '/', label: '首页' },
     { href: '/shipments', label: '发货列表' },
-    ...(user?.role === 'sales' ? [{ href: '/payments', label: '付款管理' }] : []),
+    ...(user?.role === 'sales' ? [{ href: '/payments', label: '收付款管理' }] : []),
     { href: '/customers', label: '客户管理' },
     { href: '/reports', label: '统计报表' },
     ...(user?.role === 'sales' ? [{ href: '/users', label: '用户管理' }] : []),

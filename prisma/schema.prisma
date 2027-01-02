@@ -54,6 +54,7 @@ model Shipment {
   containerTypes   String[] @map("container_types")
   containerDetails Json     @default("[]") @map("container_details")
   containerFees    Json     @default("[]") @map("container_fees")
+  perBlRmbFees     Json     @default("{}") @map("per_bl_rmb_fees")
   customerContact  String?  @map("customer_contact")
   manifestQty      Int?     @map("manifest_qty")
   blQty            Int?     @map("bl_qty")

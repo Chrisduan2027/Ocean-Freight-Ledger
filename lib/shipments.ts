@@ -1,12 +1,12 @@
 import { COLLECT_STATUS, DOC_STATUS, FEE_STATUS, PAYMENT_STATUS, normalizeContainerDetails } from './constants'
-import { buildLegacyFeeGroups, buildServerFeeFields, round2, syncFeeGroups } from './fees'
+import { buildInitialFeeState, buildServerFeeFields, round2 } from './fees'
 import type { Role } from './constants'
 
 export const BASE_SHIPMENT_COLUMNS =
   'id, bl_number, ship_name, ship_owner, customer_id, entry_date, ship_date, destination, product_name, issue_type, load_type, operator, doc_status, container_types, container_details, customer_contact, manifest_qty, bl_qty, customs_declared, customs_qty, is_stuffed, yard_address, is_factory_stuff, factory_address, remark, created_at, updated_at'
 
 export const SALES_ONLY_COLUMNS =
-  'payment_status, collect_status, fee_status, rmb_fee, usd_fee, declare_fee_usd, amend_declare_fee_usd, other_surcharge_usd, container_fees, pay_rmb_total, pay_usd_total, pay_rmb_other, pay_usd_other, pay_remark, pay_detail_remark'
+  'payment_status, collect_status, fee_status, rmb_fee, usd_fee, declare_fee_usd, amend_declare_fee_usd, other_surcharge_usd, container_fees, per_bl_rmb_fees, pay_rmb_total, pay_usd_total, pay_rmb_other, pay_usd_other, pay_remark, pay_detail_remark'
 
 export function shipmentSelectForRole(role: Role): string {
   const base = `${BASE_SHIPMENT_COLUMNS}, customer:customers(id,name,status,contact)`
@@ -42,6 +42,13 @@ export function buildPaymentInfoPayload(
 ): { payload: Record<string, unknown>; error?: string } {
   const { includeStatus = true } = opts
   const payload: Record<string, unknown> = {}
+
+  if (includeStatus && body.collect_status !== undefined) {
+    if (!(COLLECT_STATUS as readonly string[]).includes(String(body.collect_status))) {
+      return { payload: {}, error: '收款状态无效' }
+    }
+    payload.collect_status = body.collect_status
+  }
 
   if (includeStatus && body.payment_status !== undefined) {
     if (!(PAYMENT_STATUS as readonly string[]).includes(String(body.payment_status))) {
@@ -267,13 +274,6 @@ export function buildShipmentPayload(
 
   // ---- 财务字段（仅业务员可见可写；无权限时整体忽略） ----
   if (role === 'sales' && (isCreate || financeEditable)) {
-    if (body.collect_status !== undefined && !isCreate) {
-      if (!(COLLECT_STATUS as readonly string[]).includes(String(body.collect_status))) {
-        return { payload: {}, error: '收款状态无效' }
-      }
-      payload.collect_status = body.collect_status
-    }
-
     if (body.fee_status !== undefined) {
       if (!(FEE_STATUS as readonly string[]).includes(String(body.fee_status))) {
         return { payload: {}, error: '费用状态无效' }
@@ -283,7 +283,7 @@ export function buildShipmentPayload(
       payload.fee_status = 'processing'
     }
 
-    // 付款信息（含付款状态 payment_status；保存后与发货列表「付款状态」列天然联动）
+    // 付款信息 + 收付款状态（新建时统一在最后强制默认未支付/未收款）
     const payRes = buildPaymentInfoPayload(body, { includeStatus: !isCreate })
     if (payRes.error) return { payload: {}, error: payRes.error }
     Object.assign(payload, payRes.payload)
@@ -291,6 +291,7 @@ export function buildShipmentPayload(
     const needCalcFees =
       isCreate ||
       body.container_fees !== undefined ||
+      body.per_bl_rmb_fees !== undefined ||
       (basicEditable && payload.container_details !== undefined) ||
       body.declare_fee_usd !== undefined ||
       body.amend_declare_fee_usd !== undefined ||
@@ -310,24 +311,27 @@ export function buildShipmentPayload(
               ).details
             : [])
 
-      let rawGroups: unknown
-      if (body.container_fees !== undefined) {
-        rawGroups = body.container_fees
-      } else if (Array.isArray(existing?.container_fees) && existing.container_fees.length > 0) {
-        rawGroups = syncFeeGroups(effectiveDetails, existing.container_fees)
-      } else if (isCreate) {
-        rawGroups = undefined
-      } else {
-        rawGroups = buildLegacyFeeGroups(effectiveDetails, existing?.rmb_fee, existing?.usd_fee)
-      }
+      // 回退基准：与前端初始化同一套 buildInitialFeeState（未定价单给默认价；已存明细保留原值）
+      const fallbackBase = isCreate
+        ? buildInitialFeeState(null)
+        : buildInitialFeeState({
+            container_details: effectiveDetails,
+            container_fees: existing?.container_fees,
+            per_bl_rmb_fees: existing?.per_bl_rmb_fees,
+            rmb_fee: existing?.rmb_fee,
+          })
+
+      const rawGroups = body.container_fees !== undefined ? body.container_fees : fallbackBase.feeGroups
+      const rawPerBl = body.per_bl_rmb_fees !== undefined ? body.per_bl_rmb_fees : fallbackBase.perBlRmb
 
       const declareRaw = body.declare_fee_usd !== undefined ? body.declare_fee_usd : existing?.declare_fee_usd
       const amendRaw = body.amend_declare_fee_usd !== undefined ? body.amend_declare_fee_usd : existing?.amend_declare_fee_usd
       const otherSurRaw = body.other_surcharge_usd !== undefined ? body.other_surcharge_usd : existing?.other_surcharge_usd
-      const feeRes = buildServerFeeFields(rawGroups, effectiveDetails, declareRaw, amendRaw, otherSurRaw)
+      const feeRes = buildServerFeeFields(rawGroups, effectiveDetails, declareRaw, amendRaw, otherSurRaw, rawPerBl)
       if (feeRes.error) return { payload: {}, error: feeRes.error }
 
       payload.container_fees = feeRes.container_fees
+      payload.per_bl_rmb_fees = feeRes.per_bl_rmb_fees
       payload.rmb_fee = feeRes.rmb_fee
       payload.usd_fee = feeRes.usd_fee
       payload.declare_fee_usd = feeRes.declare_fee_usd

@@ -54,7 +54,7 @@ export default function Home() {
           <ActionCard href="/customers" icon={<Users className="w-7 h-7 text-orange-600" />} bg="bg-orange-100" title="客户管理" desc="维护客户资料与启用状态" />
           <ActionCard href="/reports" icon={<BarChart3 className="w-7 h-7 text-purple-600" />} bg="bg-purple-100" title="统计报表" desc="查看业务数据统计和分析" />
           {isSales && (
-            <ActionCard href="/payments" icon={<Wallet className="w-7 h-7 text-emerald-600" />} bg="bg-emerald-100" title="付款管理" desc="按提单号维护付款信息与付款状态" />
+            <ActionCard href="/payments" icon={<Wallet className="w-7 h-7 text-emerald-600" />} bg="bg-emerald-100" title="收付款管理" desc="船期查询、收付款状态与金额利润汇总" />
           )}
           {isSales && (
             <ActionCard href="/users" icon={<ShieldCheck className="w-7 h-7 text-indigo-600" />} bg="bg-indigo-100" title="用户管理" desc="新增用户、分配角色、重置密码" />

@@ -5,7 +5,7 @@ import { buildPaymentInfoPayload } from '@/lib/shipments'
 import { attachProfit } from '@/lib/profit'
 
 const PAYMENT_LIST_SELECT =
-  'id, bl_number, ship_name, customer_id, customer:customers(id,name), entry_date, ship_date, doc_status, payment_status, fee_status, rmb_fee, usd_fee, pay_rmb_total, pay_usd_total, pay_rmb_other, pay_usd_other, pay_remark, pay_detail_remark, updated_at'
+  'id, bl_number, ship_name, customer_id, customer:customers(id,name), entry_date, ship_date, doc_status, payment_status, collect_status, fee_status, rmb_fee, usd_fee, pay_rmb_total, pay_usd_total, pay_rmb_other, pay_usd_other, pay_remark, pay_detail_remark, updated_at'
 
 export async function GET() {
   const { error } = await requireSales()

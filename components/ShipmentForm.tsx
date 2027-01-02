@@ -16,15 +16,19 @@ import {
   type Role,
 } from '@/lib/constants'
 import {
-  RMB_FEE_ITEMS,
-  buildLegacyFeeGroups,
-  createFeeGroup,
-  defaultRmbForQty,
+  PER_TYPE_RMB_ITEMS,
+  PER_BL_RMB_ITEMS,
+  buildInitialFeeState,
+  defaultPerBlRmb,
+  defaultPerTypeRmb,
   groupRmbSubtotal,
+  perBlRmbTotal,
   round2,
   syncFeeGroups,
   type ContainerFeeGroup,
-  type RmbKey,
+  type PerBlRmb,
+  type PerBlRmbKey,
+  type PerTypeRmbKey,
 } from '@/lib/fees'
 
 export interface ShipmentRecord {
@@ -68,6 +72,7 @@ export interface ShipmentRecord {
   container_types?: string[]
   container_details?: { type: string; qty: number }[] | null
   container_fees?: ContainerFeeGroup[] | null
+  per_bl_rmb_fees?: Partial<PerBlRmb> | null
   remark?: string | null
 }
 
@@ -128,6 +133,7 @@ function buildSnapshot(
   form: FormState,
   qtyMap: Record<string, number>,
   feeGroups: ContainerFeeGroup[],
+  perBlRmb: PerBlRmb,
   payForm: PaymentFormValues,
   role?: Role
 ): string {
@@ -140,6 +146,7 @@ function buildSnapshot(
     form: cleanForm,
     qtyMap,
     feeGroups: isSales ? feeGroups : [],
+    perBlRmb: isSales ? perBlRmb : null,
     payForm: isSales ? payForm : null,
   })
 }
@@ -181,16 +188,8 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
   const [payForm, setPayForm] = useState<PaymentFormValues>(() => paymentStateFromRecord(initial))
   const [qtyMap, setQtyMap] = useState<Record<string, number>>(() => initialQtyMap(initial))
 
-  const [feeGroups, setFeeGroups] = useState<ContainerFeeGroup[]>(() => {
-    const details = mapToDetails(initialQtyMap(initial))
-    if (!initial) {
-      return details.map(d => createFeeGroup(d.type, d.qty))
-    }
-    if (Array.isArray(initial.container_fees) && initial.container_fees.length > 0) {
-      return syncFeeGroups(details, initial.container_fees)
-    }
-    return buildLegacyFeeGroups(details, initial.rmb_fee, initial.usd_fee)
-  })
+  const [feeGroups, setFeeGroups] = useState<ContainerFeeGroup[]>(() => buildInitialFeeState(initial).feeGroups)
+  const [perBlRmb, setPerBlRmb] = useState<PerBlRmb>(() => buildInitialFeeState(initial).perBlRmb)
 
   // 编辑权限计算
   const basicEditable = !isEdit || maintenanceMode
@@ -208,6 +207,7 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
       form: FormState
       qtyMap: Record<string, number>
       feeGroups: ContainerFeeGroup[]
+      perBlRmb?: PerBlRmb
       payForm?: PaymentFormValues
       manualDocStatus?: string | null
       maintenanceMode?: boolean
@@ -227,6 +227,9 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
             setForm(prev => ({ ...prev, ...parsed.data.form }))
             setQtyMap(parsed.data.qtyMap)
             if (Array.isArray(parsed.data.feeGroups)) setFeeGroups(parsed.data.feeGroups)
+            if (parsed.data.perBlRmb && typeof parsed.data.perBlRmb === 'object') {
+              setPerBlRmb({ ...defaultPerBlRmb(), ...parsed.data.perBlRmb })
+            }
             setDraftRestoredAt(timeStr || '刚刚')
           } else {
             setPendingEditDraft({ savedAt: timeStr || '', data: parsed.data })
@@ -249,8 +252,8 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
 
   // 脏数据（未保存改动）计算
   const currentSnapshot = useMemo(
-    () => buildSnapshot(form, qtyMap, feeGroups, payForm, role),
-    [form, qtyMap, feeGroups, payForm, role]
+    () => buildSnapshot(form, qtyMap, feeGroups, perBlRmb, payForm, role),
+    [form, qtyMap, feeGroups, perBlRmb, payForm, role]
   )
   const isDirty = !authLoading && baselineRef.current !== null && currentSnapshot !== baselineRef.current
 
@@ -264,6 +267,7 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
           form,
           qtyMap,
           feeGroups: isSales ? feeGroups : [],
+          perBlRmb: isSales ? perBlRmb : undefined,
           payForm: isSales ? payForm : undefined,
           manualDocStatus,
           maintenanceMode,
@@ -273,7 +277,7 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
     } catch {
       // storage full or disabled -> ignore silently
     }
-  }, [form, qtyMap, feeGroups, payForm, draftKey, draftReady, authLoading, isDirty, isSales, manualDocStatus, maintenanceMode])
+  }, [form, qtyMap, feeGroups, perBlRmb, payForm, draftKey, draftReady, authLoading, isDirty, isSales, manualDocStatus, maintenanceMode])
 
   useEffect(() => {
     if (!authLoading && baselineRef.current === null) {
@@ -292,6 +296,7 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
     clearDraft()
     setQtyMap({})
     setFeeGroups([])
+    setPerBlRmb(defaultPerBlRmb())
     setForm(makeFormState(null))
     setPayForm(paymentStateFromRecord(null))
     setManualDocStatus(null)
@@ -385,8 +390,8 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
         const oldQ = prevQty[g.type]
         if (prevGroup && oldQ && oldQ !== g.qty && oldQ > 0) {
           const scaled = { ...g.rmb }
-          for (const item of RMB_FEE_ITEMS) {
-            scaled[item.key as RmbKey] = round2((prevGroup.rmb[item.key as RmbKey] * g.qty) / oldQ)
+          for (const item of PER_TYPE_RMB_ITEMS) {
+            scaled[item.key as PerTypeRmbKey] = round2((prevGroup.rmb[item.key as PerTypeRmbKey] * g.qty) / oldQ)
           }
           return { ...g, rmb: scaled }
         }
@@ -417,10 +422,26 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
   const resetGroupDefault = (type: string) => {
     if (!financeEditable) return
     const qty = Number(qtyMap[type]) || 1
-    setFeeGroups(prev => prev.map(g => (g.type === type ? { ...g, rmb: defaultRmbForQty(type, qty) } : g)))
+    setFeeGroups(prev => prev.map(g => (g.type === type ? { ...g, rmb: defaultPerTypeRmb(type, qty) } : g)))
   }
 
-  const updateGroupRmb = (type: string, key: RmbKey, n: number) => {
+  const resetAllRmbDefaults = () => {
+    if (!financeEditable) return
+    if (!window.confirm('将按当前箱型和数量，把整票 RMB 费用重置为默认价（按柜默认价 + 按单文件费500/舱单费100/电放费300，改单费和其他清零）？\n\n已手动修改的 RMB 金额会被默认值替换，美元费用不受影响。')) return
+    const details = mapToDetails(qtyMap)
+    setFeeGroups(prev => syncFeeGroups(details, prev).map(g => ({
+      ...g,
+      rmb: defaultPerTypeRmb(g.type, Number(qtyMap[g.type]) || g.qty),
+    })))
+    setPerBlRmb(defaultPerBlRmb())
+  }
+
+  const updatePerBlRmb = (key: PerBlRmbKey, n: number) => {
+    if (!financeEditable) return
+    setPerBlRmb(prev => ({ ...prev, [key]: Number.isFinite(n) && n >= 0 ? n : 0 }))
+  }
+
+  const updateGroupRmb = (type: string, key: PerTypeRmbKey, n: number) => {
     setFeeGroups(prev =>
       prev.map(g => (g.type === type ? { ...g, rmb: { ...g.rmb, [key]: Number.isFinite(n) && n >= 0 ? n : 0 } } : g))
     )
@@ -433,7 +454,9 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
   const selectedTypes = CONTAINER_TYPES.filter(t => qtyMap[t] !== undefined)
   const totalQty = useMemo(() => selectedTypes.reduce((s, t) => s + Math.max(0, Number(qtyMap[t]) || 0), 0), [selectedTypes, qtyMap])
 
-  const rmbTotal = useMemo(() => round2(feeGroups.reduce((s, g) => s + groupRmbSubtotal(g), 0)), [feeGroups])
+  const groupRmbSum = useMemo(() => round2(feeGroups.reduce((s, g) => s + groupRmbSubtotal(g), 0)), [feeGroups])
+  const perBlSum = useMemo(() => perBlRmbTotal(perBlRmb), [perBlRmb])
+  const rmbTotal = useMemo(() => round2(groupRmbSum + perBlSum), [groupRmbSum, perBlSum])
   const declareUsdNum = Number(form.declare_fee_usd) || 0
   const amendUsdNum = Number(form.amend_declare_fee_usd) || 0
   const otherSurUsdNum = Number(form.other_surcharge_usd) || 0
@@ -540,6 +563,7 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
       body.amend_declare_fee_usd = form.amend_declare_fee_usd === '' ? null : Number(form.amend_declare_fee_usd)
       body.other_surcharge_usd = form.other_surcharge_usd === '' ? null : Number(form.other_surcharge_usd)
       body.fee_status = form.fee_status
+      body.per_bl_rmb_fees = perBlRmb
       body.container_fees = feeGroups.map(g => ({
         type: g.type,
         qty: Number(qtyMap[g.type]) || g.qty,
@@ -587,10 +611,8 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
         nextForm.other_surcharge_usd = form.other_surcharge_usd
       }
       const nextQtyMap = action === 'finance' ? qtyMap : initialQtyMap(savedRec)
-      const nextFeeGroups =
-        isSales && Array.isArray(savedRec.container_fees) && savedRec.container_fees.length > 0
-          ? syncFeeGroups(mapToDetails(nextQtyMap), savedRec.container_fees)
-          : feeGroups
+      const nextFeeGroups = isSales ? buildInitialFeeState(savedRec).feeGroups : feeGroups
+      const nextPerBlRmb = isSales ? buildInitialFeeState(savedRec).perBlRmb : perBlRmb
       const nextPayForm = isSales ? paymentStateFromRecord(savedRec) : payForm
       const nextMaintenance =
         action === 'finance'
@@ -626,10 +648,11 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
         }
       }
 
-      baselineRef.current = buildSnapshot(baselineForm, baselineQty, nextFeeGroups, nextPayForm, role)
+      baselineRef.current = buildSnapshot(baselineForm, baselineQty, nextFeeGroups, nextPerBlRmb, nextPayForm, role)
       setForm(nextForm)
       setQtyMap(nextQtyMap)
       setFeeGroups(nextFeeGroups)
+      setPerBlRmb(nextPerBlRmb)
       setPayForm(nextPayForm)
       setServerDocStatus(savedRec.doc_status)
       if (action !== 'finance') setManualDocStatus(null)
@@ -751,6 +774,7 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
                   setForm(restoredForm)
                   setQtyMap(pendingEditDraft.data.qtyMap)
                   if (Array.isArray(pendingEditDraft.data.feeGroups)) setFeeGroups(pendingEditDraft.data.feeGroups)
+                  if (pendingEditDraft.data.perBlRmb) setPerBlRmb({ ...defaultPerBlRmb(), ...pendingEditDraft.data.perBlRmb })
                   if (pendingEditDraft.data.payForm && isSales) setPayForm(pendingEditDraft.data.payForm)
                   setMaintenanceMode(pendingEditDraft.data.maintenanceMode !== undefined ? pendingEditDraft.data.maintenanceMode : restoredForm.doc_status !== initial?.doc_status)
                   setManualDocStatus(
@@ -1099,9 +1123,20 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
         {isSales && (
           <div className="mt-6 border-t border-gray-100 pt-6">
             <div className="flex flex-wrap items-center justify-between mb-4 gap-2">
-              <h3 className="text-sm font-semibold text-gray-700">费用明细与合计（仅业务员可见）</h3>
-              {feeGroups.length > 0 && (
-                <p className="text-xs text-gray-500">每个箱型的子费用默认值 = 单价 × 数量，可直接修改</p>
+              <div>
+                <h3 className="text-sm font-semibold text-gray-700">费用明细与合计（仅业务员可见）</h3>
+                <p className="text-xs text-gray-500 mt-0.5">按柜收费 = 单价 × 柜数；按单收费整票只收一次</p>
+              </div>
+              {financeEditable && (
+                <button
+                  type="button"
+                  onClick={resetAllRmbDefaults}
+                  className="text-xs font-medium bg-white border border-primary-300 text-primary-700 hover:bg-primary-50 rounded-lg px-3 py-2 flex items-center gap-1.5 shadow-sm"
+                  title="把按柜和按单的 RMB 费用全部恢复为默认价（美元费用不变）"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  按默认价重算整票 RMB
+                </button>
               )}
             </div>
 
@@ -1167,8 +1202,9 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
               </Field>
             </div>
 
+            <div className="mb-3 text-xs font-medium text-gray-600">按柜收费（按箱型分组，改柜数只影响这一部分）</div>
             {feeGroups.length === 0 ? (
-              <p className="text-sm text-gray-400 bg-gray-50 rounded-lg p-4">请先在上面勾选货柜类型，系统会自动生成对应费用明细。</p>
+              <p className="text-sm text-gray-400 bg-gray-50 rounded-lg p-4">请先在上面勾选货柜类型，系统会自动生成对应按柜费用明细。</p>
             ) : (
               <div className="space-y-4">
                 {feeGroups.map(g => {
@@ -1181,28 +1217,28 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
                           <span className="text-sm text-gray-600">数量：<b>{qtyMap[g.type] ?? g.qty}</b> 柜</span>
                         </div>
                         <div className="flex items-center gap-3 text-sm">
-                          <span className="text-gray-600">组 RMB 小计：<b className="text-gray-900">¥{groupRmbSubtotal(g).toLocaleString()}</b></span>
+                          <span className="text-gray-600">按柜 RMB 小计：<b className="text-gray-900">¥{groupRmbSubtotal(g).toLocaleString()}</b></span>
                           {financeEditable && (
                             <button
                               type="button"
                               onClick={() => resetGroupDefault(g.type)}
                               className="text-xs text-primary-600 hover:underline flex items-center gap-1"
-                              title="将本组 RMB 子费用恢复为该箱型默认单价×数量"
+                              title="将本组港杂/THC/铅封恢复为默认单价×数量"
                             >
                               <RotateCcw className="w-3 h-3" />
-                              重置RMB默认价
+                              重置本组
                             </button>
                           )}
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-3">
-                        {RMB_FEE_ITEMS.map(item => (
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-3">
+                        {PER_TYPE_RMB_ITEMS.map(item => (
                           <div key={item.key}>
                             <label className="block text-xs text-gray-600 mb-1">{item.label}（元）</label>
                             <MoneyInput
-                              value={g.rmb[item.key as RmbKey]}
-                              onChange={n => updateGroupRmb(g.type, item.key as RmbKey, n)}
+                              value={g.rmb[item.key as PerTypeRmbKey]}
+                              onChange={n => updateGroupRmb(g.type, item.key as PerTypeRmbKey, n)}
                               disabled={!financeEditable}
                               className="input-field text-sm py-1.5 bg-white"
                             />
@@ -1231,11 +1267,35 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
               </div>
             )}
 
+            {/* 按单收费（整票只收一次，不乘柜数、不按箱型重复） */}
+            <div className="mt-5 rounded-xl border border-emerald-200 bg-emerald-50/30 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <h4 className="text-sm font-semibold text-gray-800">按单收费（整票一次，不乘柜数）</h4>
+                <span className="text-sm text-gray-700">按单 RMB 小计：<b className="text-emerald-800">¥{perBlSum.toLocaleString()}</b></span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+                {PER_BL_RMB_ITEMS.map(item => (
+                  <div key={item.key}>
+                    <label className="block text-xs text-gray-600 mb-1">{item.label}（元）</label>
+                    <MoneyInput
+                      value={perBlRmb[item.key]}
+                      onChange={n => updatePerBlRmb(item.key, n)}
+                      disabled={!financeEditable}
+                      className="input-field text-sm py-1.5 bg-white"
+                    />
+                  </div>
+                ))}
+              </div>
+              <p className="text-xs text-gray-500 mt-2">
+                文件费、舱单费、电放费默认 500 / 100 / 300（改单费、其他默认空，需要时手填）；改柜数不会改变这一区的金额。
+              </p>
+            </div>
+
             <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="rounded-xl bg-primary-50 border border-primary-100 p-4">
                 <p className="text-xs text-primary-700 mb-1">RMB 费用合计（自动汇总，不可手改）</p>
                 <p className="text-2xl font-bold text-primary-800">¥{rmbTotal.toLocaleString()}</p>
-                <p className="text-xs text-gray-500 mt-1">等于各箱型 8 项 RMB 子费用之和</p>
+                <p className="text-xs text-gray-500 mt-1">按柜合计 ¥{groupRmbSum.toLocaleString()} + 按单合计 ¥{perBlSum.toLocaleString()}</p>
               </div>
               <div className="rounded-xl bg-emerald-50 border border-emerald-100 p-4">
                 <p className="text-xs text-emerald-700 mb-1">USD 费用合计（自动汇总，含各项美元附加费）</p>
@@ -1248,18 +1308,18 @@ export default function ShipmentForm({ initial }: { initial?: ShipmentRecord | n
 
             {!isEdit && (
               <p className="text-xs text-gray-500 mt-3">
-                新建单据默认：费用状态「处理中」、付款状态「未付款」、收款状态「未收款」；付款信息与状态可在保存后的编辑页或「付款管理」页维护。
+                新建单据默认：按单收费带出文件费 500、舱单费 100、电放费 300；费用状态「处理中」、付款/收款状态默认未付/未收（收付款信息在保存后编辑页或「收付款管理」页维护）。
               </p>
             )}
           </div>
         )}
 
-        {/* 业务员专属：付款信息（仅编辑已有单据时显示；与付款管理页共用同一字段，实时同步） */}
+        {/* 业务员专属：收付款信息（仅编辑已有单据时显示；与收付款管理页共用同一字段，实时同步） */}
         {isSales && isEdit && (
           <div className="mt-6 border-t border-gray-100 pt-6">
             <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-              <h3 className="text-sm font-semibold text-gray-700">付款信息（仅业务员可见，与「付款管理」同步）</h3>
-              <span className="text-xs text-gray-400">保存后同步更新发货列表「付款状态」</span>
+              <h3 className="text-sm font-semibold text-gray-700">收付款信息（仅业务员可见，与「收付款管理」同步）</h3>
+              <span className="text-xs text-gray-400">付款状态同步发货列表；收款状态在上方费用区维护</span>
             </div>
             <PaymentFields blNumber={form.bl_number} values={payForm} onChange={setPay} disabled={!financeEditable} showProfit rmbFee={rmbTotal} usdFee={usdTotal} />
           </div>
